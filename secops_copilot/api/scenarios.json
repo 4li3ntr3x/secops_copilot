@@ -1,0 +1,55 @@
+{
+  "sg-ssh-abierto": {
+    "title": "Security group con SSH abierto a 0.0.0.0/0",
+    "event": {
+      "name": "AuthorizeSecurityGroupIngress",
+      "time": "2026-12-12T09:15:00Z",
+      "region": "eu-north-1",
+      "actor_type": "assumed-role",
+      "actor_name": "RoleSecopsLabDemo",
+      "source_ip_masked": "79.144.x.x",
+      "client": "aws-cli/2.15.0 Python/3.12 Linux/5.10",
+      "params": {
+        "group_id": "sg-00000000000000000",
+        "protocol": "tcp",
+        "port": 22,
+        "cidr": "0.0.0.0/0"
+      }
+    }
+  },
+  "bucket-publico": {
+    "title": "Bucket S3 con politica de acceso publico",
+    "event": {
+      "name": "PutBucketPolicy",
+      "time": "2026-12-12T09:20:00Z",
+      "region": "eu-north-1",
+      "actor_type": "assumed-role",
+      "actor_name": "RoleSecopsLabDemo",
+      "source_ip_masked": "79.144.x.x",
+      "client": "aws-cli/2.15.0 Python/3.12 Linux/5.10",
+      "params": {
+        "bucket": "demo-bucket-secops-lab",
+        "effect": "Allow",
+        "principal": "*",
+        "action": "s3:GetObject"
+      }
+    }
+  },
+  "clave-iam-nueva": {
+    "title": "Clave de acceso IAM creada para un usuario de laboratorio",
+    "event": {
+      "name": "CreateAccessKey",
+      "time": "2026-12-12T09:25:00Z",
+      "region": "us-east-1",
+      "actor_type": "assumed-role",
+      "actor_name": "RoleSecopsLabDemo",
+      "source_ip_masked": "79.144.x.x",
+      "client": "aws-cli/2.15.0 Python/3.12 Linux/5.10",
+      "params": {
+        "user_name": "lab-user-demo",
+        "access_key_id": "EXAMPLEKEYID000000000",
+        "status": "Active"
+      }
+    }
+  }
+}
