@@ -1,64 +1,38 @@
+# SecOps Copilot
 
-# Welcome to your CDK Python project!
+Copiloto de seguridad para AWS: detecta cambios de riesgo, los explica, propone la
+correccion y espera la decision de una persona. El diseno esta en `docs/`
+(arquitectura, contrato de la API y prompts por hito).
 
-This is a blank project for CDK development with Python.
+## Estado: hito 1 (infraestructura y API base)
 
-The `cdk.json` file tells the CDK Toolkit how to execute your app.
+- **DynamoDB** tabla unica `secops-incidents` (bajo demanda, clave `pk`/`sk` y
+  `GSI1` por fecha de creacion para el listado).
+- **Lambda `api`** (Python 3.12, 256 MB, timeout 10 s, concurrencia reservada 5,
+  logs con retencion de 7 dias) con **Function URL publica** y CORS abierto:
+  - `GET /api/health` → `{"ok": true}`
+  - `GET /api/incidents` → `{"incidents": [...]}`, max. 50 y mas nuevos primero
+  - `GET /api/incidents/{id}` → objeto incidente con `report`, `decision` y `audit`
+  - `POST /api/demo/{scenario_id}` → crea un incidente `NEW` desde `scenarios.json`
+- **Catalogo** `secops_copilot/api/catalog.py`: tecnica MITRE, severidad minima y
+  remediacion. La tecnica y la remediacion salen del catalogo, nunca del modelo.
+- **3 escenarios sinteticos**: `sg-ssh-abierto`, `bucket-publico`, `clave-iam-nueva`
+  (datos falsos, IP enmascarada, sin ARN ni IDs de cuenta).
 
-This project is set up like a standard Python project.  The initialization
-process also creates a virtualenv within this project, stored under the `.venv`
-directory.  To create the virtualenv it assumes that there is a `python3`
-(or `python` for Windows) executable in your path with access to the `venv`
-package. If for any reason the automatic creation of the virtualenv fails,
-you can create the virtualenv manually.
+Errores fijos: `{"error": "mensaje"}` con 400, 404, 405 o 502. El CORS se
+configura en la Function URL y no en el handler para no duplicar cabeceras.
 
-To manually create a virtualenv on MacOS and Linux:
+## Comandos
 
-```
-$ python3 -m venv .venv
-```
+```bash
+python3 -m venv .venv && . .venv/bin/activate
+pip install -r requirements.txt -r requirements-dev.txt
 
-After the init process completes and the virtualenv is created, you can use the following
-step to activate your virtualenv.
-
-```
-$ source .venv/bin/activate
-```
-
-If you are a Windows platform, you would activate the virtualenv like this:
-
-```
-% .venv\Scripts\activate.bat
-```
-
-or if you are using PowerShell:
-
-```
-.\.venv\Scripts\Activate.ps1
+pytest -v        # tests con clientes boto3 reales y botocore.stub.Stubber
+cdk synth        # plantilla CloudFormation en cdk.out/
+cdk diff         # comparar con lo desplegado (requiere credenciales)
+cdk deploy       # solo con OK previo, segun AGENTS.md
 ```
 
-Once the virtualenv is activated, you can install the required dependencies.
-
-```
-$ pip install -r requirements.txt
-```
-
-At this point you can now synthesize the CloudFormation template for this code.
-
-```
-$ cdk synth
-```
-
-To add additional dependencies, for example other CDK libraries, just add
-them to your `requirements.txt` file and rerun the `python -m pip install -r requirements.txt`
-command.
-
-## Useful commands
-
- * `cdk ls`          list all stacks in the app
- * `cdk synth`       emits the synthesized CloudFormation template
- * `cdk deploy`      deploy this stack to your default AWS account/region
- * `cdk diff`        compare deployed stack with current state
- * `cdk docs`        open CDK documentation
-
-Enjoy!
+La region `eu-north-1` esta fijada en `app.py`. Ningun comando de despliegue se
+ejecuta sin OK explicito.
