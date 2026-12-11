@@ -7,3 +7,10 @@ __pycache__
 # CDK asset staging directory
 .cdk.staging
 cdk.out
+
+.env
+*.pem
+cdk.out/
+samples*.json
+.venv/
+__pycache__/
