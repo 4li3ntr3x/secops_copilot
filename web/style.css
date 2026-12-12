@@ -1,0 +1,246 @@
+/* SecOps Copilot: estilos de la pagina unica (sin framework). */
+
+:root {
+  --fondo: #0f1420;
+  --panel: #171e2e;
+  --borde: #2a3450;
+  --texto: #e6ebf5;
+  --apagado: #9aa7c0;
+  --acento: #4f8cff;
+  --ok: #3ecf8e;
+  --error: #ff6b6b;
+}
+
+* {
+  box-sizing: border-box;
+}
+
+body {
+  margin: 0;
+  padding: 0 1rem 3rem;
+  background: var(--fondo);
+  color: var(--texto);
+  font-family: system-ui, -apple-system, "Segoe UI", sans-serif;
+  line-height: 1.5;
+}
+
+.cabecera {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 1rem;
+  align-items: center;
+  justify-content: space-between;
+  padding: 1rem 0;
+  border-bottom: 1px solid var(--borde);
+}
+
+h1 {
+  font-size: 1.4rem;
+  margin: 0;
+}
+
+h2 {
+  font-size: 1.1rem;
+  margin-top: 2rem;
+}
+
+h3 {
+  font-size: 1rem;
+  margin: 1.2rem 0 0.5rem;
+}
+
+.admin {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.5rem;
+  align-items: center;
+  font-size: 0.9rem;
+}
+
+main {
+  max-width: 60rem;
+  margin: 0 auto;
+}
+
+.nota {
+  color: var(--apagado);
+  font-size: 0.9rem;
+}
+
+.mensaje {
+  min-height: 1.4rem;
+  margin: 1rem 0 0;
+  color: var(--ok);
+  font-size: 0.95rem;
+}
+
+.mensaje.error {
+  color: var(--error);
+}
+
+.escenarios {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.5rem;
+  margin: 0.5rem 0 1rem;
+}
+
+button {
+  background: var(--panel);
+  color: var(--texto);
+  border: 1px solid var(--borde);
+  border-radius: 6px;
+  padding: 0.5rem 0.9rem;
+  font-size: 0.95rem;
+  cursor: pointer;
+}
+
+button:hover:not(:disabled) {
+  border-color: var(--acento);
+}
+
+button:disabled {
+  opacity: 0.45;
+  cursor: not-allowed;
+}
+
+.campo {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.5rem;
+  margin: 0.35rem 0;
+  align-items: baseline;
+}
+
+.campo .etiqueta {
+  color: var(--apagado);
+  min-width: 12rem;
+  font-size: 0.9rem;
+}
+
+.campo .valor {
+  word-break: break-word;
+}
+
+label {
+  color: var(--apagado);
+  font-size: 0.9rem;
+}
+
+input {
+  background: var(--panel);
+  color: var(--texto);
+  border: 1px solid var(--borde);
+  border-radius: 6px;
+  padding: 0.45rem 0.6rem;
+  font-size: 0.95rem;
+  min-width: 16rem;
+}
+
+input:disabled {
+  opacity: 0.5;
+}
+
+.lista {
+  list-style: none;
+  margin: 0.5rem 0;
+  padding: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 0.4rem;
+}
+
+.lista .incidente {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.75rem;
+  width: 100%;
+  text-align: left;
+  align-items: center;
+}
+
+.lista .clave {
+  font-family: ui-monospace, monospace;
+  font-size: 0.85rem;
+}
+
+.estado {
+  color: var(--apagado);
+  font-size: 0.85rem;
+}
+
+.escenario {
+  color: var(--apagado);
+  font-size: 0.85rem;
+}
+
+.severidad {
+  padding: 0.05rem 0.5rem;
+  border-radius: 999px;
+  font-size: 0.8rem;
+  border: 1px solid var(--borde);
+}
+
+.severidad-critical,
+.severidad-high {
+  color: var(--error);
+  border-color: var(--error);
+}
+
+.severidad-medium {
+  color: #ffc857;
+  border-color: #ffc857;
+}
+
+.severidad-low {
+  color: var(--ok);
+  border-color: var(--ok);
+}
+
+.detalle {
+  background: var(--panel);
+  border: 1px solid var(--borde);
+  border-radius: 8px;
+  padding: 1rem 1.25rem;
+  margin-top: 0.5rem;
+}
+
+.acciones {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.5rem;
+  margin-top: 1rem;
+}
+
+.acciones .real {
+  border-color: var(--error);
+}
+
+.acciones .real:hover {
+  background: var(--error);
+  color: var(--fondo);
+}
+
+.auditoria {
+  list-style: none;
+  margin: 0.5rem 0 0;
+  padding: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 0.35rem;
+}
+
+.auditoria li {
+  border-left: 2px solid var(--borde);
+  padding-left: 0.75rem;
+  font-size: 0.9rem;
+}
+
+.vacio {
+  color: var(--apagado);
+  font-style: italic;
+}
+
+.enlace {
+  color: var(--acento);
+}

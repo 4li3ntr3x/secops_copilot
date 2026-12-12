@@ -1,0 +1,58 @@
+<!DOCTYPE html>
+<html lang="es">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="description" content="Copiloto de seguridad de SecOps Copilot: incidentes, decision y auditoria">
+  <title>SecOps Copilot</title>
+  <link rel="stylesheet" href="style.css">
+</head>
+<body>
+  <header class="cabecera">
+    <h1>SecOps Copilot</h1>
+    <div class="admin">
+      <label for="token">Token de administrador</label>
+      <input id="token" type="password" autocomplete="off" placeholder="solo en memoria">
+      <button id="token-activar" type="button">Activar modo admin</button>
+      <span id="token-estado" class="estado"></span>
+    </div>
+  </header>
+
+  <main>
+    <p id="mensaje" class="mensaje" role="status"></p>
+
+    <section>
+      <h2>Crear incidente</h2>
+      <p class="nota">Tres escenarios sinteticos. Con el modo admin activo
+        puedes indicar un recurso concreto (group_id o bucket) que sustituye al
+        del escenario.</p>
+      <div class="escenarios">
+        <button type="button" class="escenario" data-scenario="sg-ssh-abierto">Security group con SSH abierto</button>
+        <button type="button" class="escenario" data-scenario="bucket-publico">Bucket S3 con acceso publico</button>
+        <button type="button" class="escenario" data-scenario="clave-iam-nueva">Clave de acceso IAM nueva</button>
+      </div>
+      <div class="campo">
+        <label for="recurso">Recurso concreto (opcional)</label>
+        <input id="recurso" type="text" autocomplete="off" disabled placeholder="sg-0123456789abcdef0 o nombre-de-bucket">
+      </div>
+    </section>
+
+    <section>
+      <h2>Incidentes</h2>
+      <ul id="lista" class="lista"></ul>
+      <button id="refrescar" type="button">Actualizar lista</button>
+    </section>
+
+    <section>
+      <h2>Detalle</h2>
+      <div id="detalle" class="detalle">
+        <p class="nota">Selecciona un incidente de la lista.</p>
+      </div>
+    </section>
+  </main>
+
+  <!-- Sin scripts en linea ni manejadores inline: la CSP solo permite
+       script-src 'self'. -->
+  <script src="app.js"></script>
+</body>
+</html>
