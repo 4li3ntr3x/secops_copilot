@@ -1,5 +1,6 @@
-"""Tests del stack CDK: tabla, Lambdas api y analyzer, Function URL, logs, IAM
-y la web estatica del hito 4 (S3 privado + CloudFront con OAC)."""
+"""Tests del stack CDK: tabla, Lambdas api, analyzer y collector, Function URL,
+logs, IAM, la web estatica del hito 4 (S3 privado + CloudFront con OAC) y la
+programacion del recolector del hito 5."""
 
 import json
 
@@ -23,6 +24,8 @@ ALLOWED_ACTIONS = {
     "s3:GetBucketTagging",  # lectura de la etiqueta antes de actuar
     # La accion IAM de la API s3.PutPublicAccessBlock es PutBucketPublicAccessBlock.
     "s3:PutBucketPublicAccessBlock",  # unica accion real en S3
+    # Hito 5: recolector.
+    "cloudtrail:LookupEvents",  # sin permisos a nivel de recurso: '*' documentado
 }
 EXPECTED_SIDS = {
     # Lambda api
@@ -43,6 +46,11 @@ EXPECTED_SIDS = {
     "AnalysisCache",
     "BedrockInferenceProfile",
     "BedrockFoundationModel",
+    # Lambda collector (hito 5)
+    "CloudTrailLookup",
+    "CollectorStateRead",
+    "CollectorWrite",
+    "CollectorAnalyzerInvoke",
 }
 # Sids cuyo recurso es la tabla de incidentes (sin tocar el GSI1 salvo listado).
 TABLE_SIDS = {
@@ -53,6 +61,8 @@ TABLE_SIDS = {
     "IncidentRead",
     "IncidentUpdate",
     "AnalysisCache",
+    "CollectorStateRead",
+    "CollectorWrite",
 }
 # Acciones reales de remediacion: condicion de etiqueta obligatoria.
 REMEDIATION_SIDS = {"SecurityGroupRemediate", "BucketRemediate"}
@@ -126,6 +136,7 @@ def test_tabla_incidents_con_gsi1():
 def test_lambdas_python_312():
     """Las Lambdas del proyecto son Python 3.12, 256 MB y con timeout
     explicito; las otras dos las genera CDK para desplegar la web."""
+    ours = ("api.handler.handler", "analyzer.handler.handler", "collector.handler.handler")
     template = _template()
 
     functions = template.find_resources("AWS::Lambda::Function")
@@ -133,17 +144,14 @@ def test_lambdas_python_312():
         logical_id: resource["Properties"]
         for logical_id, resource in functions.items()
         if resource["Properties"]["Handler"]
-        in ("api.handler.handler", "analyzer.handler.handler")
+        in ours
     }
-    assert len(nuestras) == 2
-    assert {p["Handler"] for p in nuestras.values()} == {
-        "api.handler.handler",
-        "analyzer.handler.handler",
-    }
+    assert len(nuestras) == 3
+    assert {p["Handler"] for p in nuestras.values()} == set(ours)
     for properties in nuestras.values():
         assert properties["Runtime"] == "python3.12"
         assert properties["MemorySize"] == 256
-        assert properties["Timeout"] in (10, 30)
+        assert properties["Timeout"] in (10, 30, 60)
 
     # Helpers de CDK (BucketDeployment y auto-delete del bucket de la web):
     # generados por CDK, tambien con timeout explicito.
@@ -243,8 +251,8 @@ def test_function_url_publica_con_cors_abierto():
 def test_log_groups_con_retencion_7_dias():
     template = _template()
 
-    # api, analyzer y el despliegue de la web.
-    template.resource_count_is("AWS::Logs::LogGroup", 3)
+    # api, analyzer, collector y el despliegue de la web.
+    template.resource_count_is("AWS::Logs::LogGroup", 4)
     for resource in template.find_resources("AWS::Logs::LogGroup").values():
         properties = resource["Properties"]
         assert properties["RetentionInDays"] == 7
@@ -268,6 +276,7 @@ def test_etiquetas_del_stack():
         "AWS::S3::Bucket",
         "AWS::CloudFront::Distribution",
         "AWS::Logs::LogGroup",
+        "AWS::Events::Rule",
     ):
         resources = template.find_resources(resource_type)
         assert resources, resource_type
@@ -350,7 +359,7 @@ def test_iam_minimo_privilegio():
                 for marker in ("foundation-model", "inference-profile")
             ), f"{sid}: debe apuntar al modelo o a su perfil"
             assert table_logical_ids.isdisjoint(set(dumped)), sid
-        elif sid == "AnalyzerInvoke":
+        elif sid in ("AnalyzerInvoke", "CollectorAnalyzerInvoke"):
             # Solo la Lambda analyzer de este stack: ARN via GetAtt, sin comodines.
             assert analyzer_id in joined, f"{sid}: recurso acotado al analizador"
             assert "Fn::GetAtt" in joined, f"{sid}: debe referenciar la funcion"
@@ -361,6 +370,11 @@ def test_iam_minimo_privilegio():
             # codigo: solo se leen etiquetas y no se actua sin secops-lab=true.
             assert actions == ["ec2:DescribeSecurityGroups"], actions
             assert resources == ["*"], f"{sid}: la accion List exige recurso '*'"
+        elif sid == "CloudTrailLookup":
+            # Referencia de autorizacion de CloudTrail: LookupEvents no admite
+            # permisos a nivel de recurso. Solo lectura, unica accion.
+            assert actions == ["cloudtrail:LookupEvents"], actions
+            assert resources == ["*"], f"{sid}: LookupEvents exige recurso '*'"
         elif sid in REMEDIATION_SIDS:
             # Recursos acotados + condicion de etiqueta en ambas acciones.
             assert statement.get("Condition") == TAG_CONDITION, (
@@ -577,5 +591,97 @@ def test_salida_website_url():
             "Value": assertions.Match.object_like(
                 {"Fn::Join": ["", ["https://", assertions.Match.any_value()]]}
             )
+        },
+    )
+
+
+# --- Recolector (hito 5) -------------------------------------------------------
+
+def _function_id(template: assertions.Template, handler: str) -> str:
+    return next(
+        logical_id
+        for logical_id, name in _handlers(template).items()
+        if name == handler
+    )
+
+
+def test_lambda_collector_configuracion():
+    template = _template()
+    analyzer_id = _function_id(template, "analyzer.handler.handler")
+
+    template.has_resource_properties(
+        "AWS::Lambda::Function",
+        {
+            "Handler": "collector.handler.handler",
+            "Runtime": "python3.12",
+            "MemorySize": 256,
+            "Timeout": 60,
+            # Una sola ejecucion a la vez sobre la marca de tiempo.
+            "ReservedConcurrentExecutions": 1,
+            "Environment": {
+                "Variables": {
+                    "TABLE_NAME": assertions.Match.any_value(),
+                    "ANALYZER_FUNCTION_NAME": assertions.Match.any_value(),
+                    "IGNORED_ROLE_NAMES": assertions.Match.any_value(),
+                }
+            },
+        },
+    )
+    collector = template.find_resources("AWS::Lambda::Function")[
+        _function_id(template, "collector.handler.handler")
+    ]
+    variables = collector["Properties"]["Environment"]["Variables"]
+    assert variables["ANALYZER_FUNCTION_NAME"] == {"Ref": analyzer_id}
+    template.has_output("CollectorFunctionName", {"Value": assertions.Match.any_value()})
+
+
+def test_collector_ignora_los_roles_del_stack():
+    """IGNORED_ROLE_NAMES lleva los roles de las tres Lambdas del proyecto."""
+    template = _template()
+    functions = template.find_resources("AWS::Lambda::Function")
+    collector = functions[_function_id(template, "collector.handler.handler")]
+    joined = collector["Properties"]["Environment"]["Variables"]["IGNORED_ROLE_NAMES"]
+    separator, refs = joined["Fn::Join"]
+    assert separator == ","
+    expected = {
+        functions[_function_id(template, handler)]["Properties"]["Role"]["Fn::GetAtt"][0]
+        for handler in (
+            "api.handler.handler",
+            "analyzer.handler.handler",
+            "collector.handler.handler",
+        )
+    }
+    assert {ref["Ref"] for ref in refs} == expected
+
+
+def test_collector_programado_cada_minuto():
+    template = _template()
+    collector_id = _function_id(template, "collector.handler.handler")
+
+    template.resource_count_is("AWS::Events::Rule", 1)
+    template.has_resource_properties(
+        "AWS::Events::Rule",
+        {
+            "ScheduleExpression": "rate(1 minute)",
+            "State": "ENABLED",
+            "Targets": [
+                assertions.Match.object_like(
+                    {
+                        "Arn": {"Fn::GetAtt": [collector_id, "Arn"]},
+                        "RetryPolicy": {"MaximumRetryAttempts": 0},
+                    }
+                )
+            ],
+        },
+    )
+    # Solo EventBridge, y solo desde esta regla, puede invocar al colector.
+    rule_id = next(iter(template.find_resources("AWS::Events::Rule")))
+    template.has_resource_properties(
+        "AWS::Lambda::Permission",
+        {
+            "Action": "lambda:InvokeFunction",
+            "FunctionName": {"Fn::GetAtt": [collector_id, "Arn"]},
+            "Principal": "events.amazonaws.com",
+            "SourceArn": {"Fn::GetAtt": [rule_id, "Arn"]},
         },
     )

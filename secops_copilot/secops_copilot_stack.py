@@ -1,4 +1,5 @@
-"""Stack de SecOps Copilot: DynamoDB, Lambda api y Lambda analyzer (hito 2).
+"""Stack de SecOps Copilot: DynamoDB, Lambdas api, analyzer y collector, y la
+web estatica (hitos 1 a 5).
 
 Diseno segun docs/architecture.md y docs/api-contract.md.
 """
@@ -10,12 +11,15 @@ from aws_cdk import (
     CfnOutput,
     CfnResource,
     Duration,
+    Fn,
     RemovalPolicy,
     Stack,
     Tags,
     aws_cloudfront as cloudfront,
     aws_cloudfront_origins as origins,
     aws_dynamodb as dynamodb,
+    aws_events as events,
+    aws_events_targets as targets,
     aws_iam as iam,
     aws_lambda as _lambda,
     aws_logs as logs,
@@ -25,7 +29,7 @@ from aws_cdk import (
 from constructs import Construct
 
 # Codigo compartido por las Lambdas: el paquete secops_copilot/ (api/,
-# analyzer/ y sanitize.py). El stack se excluye: es codigo de CDK.
+# analyzer/, collector/ y sanitize.py). El stack se excluye: es codigo de CDK.
 CODE_DIR = str(Path(__file__).resolve().parent)
 CODE_EXCLUDE = [
     "secops_copilot_stack.py",
@@ -375,6 +379,96 @@ class SecopsCopilotStack(Stack):
             )
         )
 
+        # --- Lambda collector (hito 5) --------------------------------------
+        # Cada minuto: LookupEvents, saneado, dedupe y analisis asincrono.
+        # Timeout de 60 s: 5 consultas espaciadas 0,5 s, paginacion acotada y
+        # hasta 10 incidentes. Concurrencia reservada 1: dos ejecuciones nunca
+        # se solapan sobre la misma marca de tiempo.
+        collector_log_group = logs.LogGroup(
+            self,
+            "CollectorLogGroup",
+            retention=logs.RetentionDays.ONE_WEEK,
+            removal_policy=RemovalPolicy.DESTROY,
+        )
+
+        collector_fn = _lambda.Function(
+            self,
+            "CollectorFunction",
+            runtime=_lambda.Runtime.PYTHON_3_12,
+            handler="collector.handler.handler",
+            code=_lambda.Code.from_asset(CODE_DIR, exclude=CODE_EXCLUDE),
+            timeout=Duration.seconds(60),
+            memory_size=256,
+            reserved_concurrent_executions=1,
+            log_group=collector_log_group,
+            environment={
+                "TABLE_NAME": table.table_name,
+                "ANALYZER_FUNCTION_NAME": analyzer_fn.function_name,
+            },
+        )
+        # Los cambios que hacen los roles de este stack (p. ej. la remediacion
+        # real de la api) no son incidentes: el colector los ignora por nombre
+        # de rol (sessionIssuer.userName en CloudTrail).
+        collector_fn.add_environment(
+            "IGNORED_ROLE_NAMES",
+            Fn.join(
+                ",",
+                [
+                    api_fn.role.role_name,
+                    analyzer_fn.role.role_name,
+                    collector_fn.role.role_name,
+                ],
+            ),
+        )
+
+        # EventBridge cada minuto. Sin reintentos: la siguiente ejecucion, un
+        # minuto despues, repite la ventana con solape.
+        events.Rule(
+            self,
+            "CollectorSchedule",
+            description="Ejecuta el recolector de CloudTrail cada minuto",
+            schedule=events.Schedule.rate(Duration.minutes(1)),
+            targets=[targets.LambdaFunction(collector_fn, retry_attempts=0)],
+        )
+
+        # --- IAM del colector (minimo privilegio) ---------------------------
+        # LookupEvents no admite permisos a nivel de recurso (referencia de
+        # autorizacion de CloudTrail): el recurso es '*'. Es solo lectura del
+        # historial de eventos de administracion y se usa con filtros por
+        # nombre de evento en codigo.
+        collector_fn.add_to_role_policy(
+            iam.PolicyStatement(
+                sid="CloudTrailLookup",
+                actions=["cloudtrail:LookupEvents"],
+                resources=["*"],
+            )
+        )
+        # GetItem: lee la marca de tiempo (pk STATE#collector).
+        collector_fn.add_to_role_policy(
+            iam.PolicyStatement(
+                sid="CollectorStateRead",
+                actions=["dynamodb:GetItem"],
+                resources=[table.table_arn],
+            )
+        )
+        # PutItem: guarda la marca y crea los incidentes NEW con escritura
+        # condicional (attribute_not_exists: deduplicacion por EventId).
+        collector_fn.add_to_role_policy(
+            iam.PolicyStatement(
+                sid="CollectorWrite",
+                actions=["dynamodb:PutItem"],
+                resources=[table.table_arn],
+            )
+        )
+        # Invocacion asincrona del analizador tras crear el incidente.
+        collector_fn.add_to_role_policy(
+            iam.PolicyStatement(
+                sid="CollectorAnalyzerInvoke",
+                actions=["lambda:InvokeFunction"],
+                resources=[analyzer_fn.function_arn],
+            )
+        )
+
         # --- Web estatica (hito 4) ------------------------------------------
         # Bucket privado: sin acceso publico, solo CloudFront con OAC.
         # auto_delete_objects para poder destruir el stack en el laboratorio.
@@ -485,6 +579,12 @@ class SecopsCopilotStack(Stack):
             "AnalyzerFunctionName",
             value=analyzer_fn.function_name,
             description="Nombre de la Lambda analyzer",
+        )
+        CfnOutput(
+            self,
+            "CollectorFunctionName",
+            value=collector_fn.function_name,
+            description="Nombre de la Lambda collector",
         )
         CfnOutput(
             self,
