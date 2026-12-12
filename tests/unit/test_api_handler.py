@@ -310,6 +310,10 @@ def test_detalle_con_informe_decision_y_auditoria(stub):
     assert incident["report"]["mitre"]["id"] == "T1133"
     assert incident["decision"]["mode"] == "simulated"
     assert [entry["action"] for entry in incident["audit"]] == ["CREATED"]
+    # Las claves internas pk/sk no salen en la respuesta: la hora va en `at`.
+    entry = incident["audit"][0]
+    assert "pk" not in entry and "sk" not in entry
+    assert entry["at"] == CREATED_AT
 
 
 def test_detalle_no_encontrado(stub):
@@ -477,6 +481,201 @@ def test_demo_escenario_desconocido(stub):
     assert body(response) == {"error": "Recurso no encontrado"}
 
 
+# --- POST /api/demo con params sustituidos (hito 3) --------------------------
+
+def _stub_demo_create(stubs, scenario_id: str, event: dict) -> None:
+    """Escritura esperada del incidente NEW con el evento ya construido."""
+    stubs.add_response(
+        "put_item",
+        {},
+        {
+            "TableName": TABLE_NAME,
+            "Item": {
+                "pk": f"INC#{INCIDENT_ID}",
+                "sk": "META",
+                "gsi1pk": "INCIDENT",
+                "gsi1sk": CREATED_AT,
+                "id": INCIDENT_ID,
+                "status": "NEW",
+                "scenario": scenario_id,
+                "source": "demo",
+                "created_at": CREATED_AT,
+                "event": event,
+            },
+        },
+    )
+
+
+def _stub_demo_invoke(lambda_stub) -> None:
+    lambda_stub.add_response(
+        "invoke",
+        {},
+        {
+            "FunctionName": ANALYZER_NAME,
+            "InvocationType": "Event",
+            "Payload": analyzer_payload(INCIDENT_ID),
+        },
+    )
+
+
+def test_demo_params_sin_token_devuelve_403(stub):
+    """Sin cabecera x-admin-token no se admiten params: 403 y sin escrituras."""
+    response = handler.handler(
+        make_decision_event(
+            "POST", "/api/demo/sg-ssh-abierto", {"params": {"group_id": GROUP_ID}}
+        ),
+        None,
+    )
+
+    assert response["statusCode"] == 403
+    assert body(response) == {"error": "Prohibido"}
+    # El stub de DynamoDB no tiene respuestas preparadas: no se ha escrito nada.
+
+
+def test_demo_params_token_invalido_devuelve_403(stub, ssm_stub):
+    """Token distinto del parametro SSM: 403 generico, sin crear el incidente."""
+    _stub_token(ssm_stub, ADMIN_TOKEN)
+
+    response = handler.handler(
+        make_decision_event(
+            "POST",
+            "/api/demo/sg-ssh-abierto",
+            {"params": {"group_id": GROUP_ID}},
+            {"x-admin-token": "otro-token-distinto"},
+        ),
+        None,
+    )
+
+    assert response["statusCode"] == 403
+    assert body(response) == {"error": "Prohibido"}
+
+
+def test_demo_con_token_sustituye_el_group_id(stub, ssm_stub, lambda_stub, monkeypatch):
+    """Con token valido, el group_id indicado sustituye al del escenario."""
+    monkeypatch.setattr(handler, "_new_id", lambda: INCIDENT_ID)
+    monkeypatch.setattr(handler, "_now_iso", lambda: CREATED_AT)
+    _stub_token(ssm_stub)
+    scenario_event = handler._scenarios()["sg-ssh-abierto"]["event"]
+    nuevo_group = "sg-1234567890abcdef0"
+    expected_event = dict(scenario_event, time=CREATED_AT)
+    expected_event["params"] = dict(scenario_event["params"], group_id=nuevo_group)
+    _stub_demo_create(stub, "sg-ssh-abierto", expected_event)
+    _stub_demo_invoke(lambda_stub)
+
+    response = handler.handler(
+        make_decision_event(
+            "POST",
+            "/api/demo/sg-ssh-abierto",
+            {"params": {"group_id": nuevo_group}},
+            {"x-admin-token": ADMIN_TOKEN},
+        ),
+        None,
+    )
+
+    assert response["statusCode"] == 201
+    params = body(response)["event"]["params"]
+    assert params["group_id"] == nuevo_group
+    # Los demas parametros del escenario se conservan.
+    assert params["protocol"] == "tcp"
+    assert params["port"] == 22
+    assert params["cidr"] == "0.0.0.0/0"
+
+
+def test_demo_con_token_sustituye_el_bucket(stub, ssm_stub, lambda_stub, monkeypatch):
+    monkeypatch.setattr(handler, "_new_id", lambda: INCIDENT_ID)
+    monkeypatch.setattr(handler, "_now_iso", lambda: CREATED_AT)
+    _stub_token(ssm_stub)
+    scenario_event = handler._scenarios()["bucket-publico"]["event"]
+    expected_event = dict(scenario_event, time=CREATED_AT)
+    expected_event["params"] = dict(scenario_event["params"], bucket="otro-bucket-lab")
+    _stub_demo_create(stub, "bucket-publico", expected_event)
+    _stub_demo_invoke(lambda_stub)
+
+    response = handler.handler(
+        make_decision_event(
+            "POST",
+            "/api/demo/bucket-publico",
+            {"params": {"bucket": "otro-bucket-lab"}},
+            {"x-admin-token": ADMIN_TOKEN},
+        ),
+        None,
+    )
+
+    assert response["statusCode"] == 201
+    params = body(response)["event"]["params"]
+    assert params["bucket"] == "otro-bucket-lab"
+    assert params["principal"] == "*"
+
+
+def test_demo_parametro_invalido_devuelve_400(stub, ssm_stub):
+    """El group_id debe cumplir _SG_ID_RE: si no, 400 y sin escrituras."""
+    _stub_token(ssm_stub)
+
+    response = handler.handler(
+        make_decision_event(
+            "POST",
+            "/api/demo/sg-ssh-abierto",
+            {"params": {"group_id": "sg-NO-VALIDO"}},
+            {"x-admin-token": ADMIN_TOKEN},
+        ),
+        None,
+    )
+
+    assert response["statusCode"] == 400
+    assert body(response) == {"error": "Solicitud invalida"}
+
+
+def test_demo_bucket_invalido_devuelve_400(stub, ssm_stub):
+    """El bucket debe cumplir _BUCKET_RE: si no, 400."""
+    _stub_token(ssm_stub)
+
+    response = handler.handler(
+        make_decision_event(
+            "POST",
+            "/api/demo/bucket-publico",
+            {"params": {"bucket": "Bucket_Con_Guiones_Saltos"}},
+            {"x-admin-token": ADMIN_TOKEN},
+        ),
+        None,
+    )
+
+    assert response["statusCode"] == 400
+
+
+def test_demo_parametro_no_admitido_devuelve_400(stub, ssm_stub):
+    """bucket-publico no admite group_id: cada escenario tiene su allowlist."""
+    _stub_token(ssm_stub)
+
+    response = handler.handler(
+        make_decision_event(
+            "POST",
+            "/api/demo/bucket-publico",
+            {"params": {"group_id": GROUP_ID}},
+            {"x-admin-token": ADMIN_TOKEN},
+        ),
+        None,
+    )
+
+    assert response["statusCode"] == 400
+
+
+def test_demo_clave_iam_no_admite_sustitucion(stub, ssm_stub):
+    """clave-iam-nueva no tiene remediacion real: no admite params."""
+    _stub_token(ssm_stub)
+
+    response = handler.handler(
+        make_decision_event(
+            "POST",
+            "/api/demo/clave-iam-nueva",
+            {"params": {"user_name": "otro-usuario"}},
+            {"x-admin-token": ADMIN_TOKEN},
+        ),
+        None,
+    )
+
+    assert response["statusCode"] == 400
+
+
 # --- POST /api/incidents/{id}/approve | /reject (hito 3) ---------------------
 
 def _stub_audit_query(stubs, entries: list) -> None:
@@ -522,6 +721,10 @@ def test_approve_simulado_cambia_estado_y_audita(stub, monkeypatch):
     assert incident["status"] == "APPROVED_SIMULATED"
     assert incident["decision"] == decision
     assert [entry["result"] for entry in incident["audit"]] == ["APPROVED_SIMULATED"]
+    # Auditoria sin pk/sk en la respuesta: la hora viaja en `at`.
+    entry = incident["audit"][0]
+    assert "pk" not in entry and "sk" not in entry
+    assert entry["at"] == DECIDED_AT
 
 
 def test_reject_desde_analizado(stub, monkeypatch):

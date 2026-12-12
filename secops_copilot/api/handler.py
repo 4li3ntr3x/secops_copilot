@@ -64,6 +64,17 @@ NOTE_MAX = 200
 _SG_ID_RE = re.compile(r"sg-[0-9a-f]{8,17}")
 _BUCKET_RE = re.compile(r"[a-z0-9][a-z0-9.-]{1,61}[a-z0-9]")
 _CIDR_RE = re.compile(r"\d{1,3}(\.\d{1,3}){3}/\d{1,2}")
+_PROTOCOLS = ("tcp", "udp", "icmp")
+
+# Escenarios con remediacion real (unicas acciones ejecutables en modo real).
+_REAL_SCENARIOS = ("sg-ssh-abierto", "bucket-publico")
+
+# Parametros que un administrador puede sustituir en POST /api/demo/{scenario_id}
+# (solo con x-admin-token valido). Los demas escenarios no admiten sustitucion.
+_OVERRIDE_KEYS = {
+    "sg-ssh-abierto": {"group_id", "protocol", "port", "cidr"},
+    "bucket-publico": {"bucket"},
+}
 
 _TABLE = None
 _LAMBDA = None
@@ -161,7 +172,20 @@ def _error(status: int) -> dict:
 
 
 def _incident_view(item: dict, audit: list) -> dict:
-    """Objeto incidente del contrato (docs/api-contract.md)."""
+    """Objeto incidente del contrato (docs/api-contract.md).
+
+    Las entradas de auditoria salen sin las claves internas pk/sk: la hora
+    viaja en `at` (el contenido de sk sin el prefijo AUDIT#).
+    """
+    entries = []
+    for entry in audit:
+        clean = {
+            key: value for key, value in entry.items() if key not in ("pk", "sk")
+        }
+        sk = str(entry.get("sk") or "")
+        if sk.startswith("AUDIT#"):
+            clean["at"] = sk[len("AUDIT#"):]
+        entries.append(clean)
     return {
         "id": item.get("id"),
         "status": item.get("status"),
@@ -171,7 +195,7 @@ def _incident_view(item: dict, audit: list) -> dict:
         "event": item.get("event"),
         "report": item.get("report"),
         "decision": item.get("decision"),
-        "audit": audit,
+        "audit": entries,
     }
 
 
@@ -216,12 +240,18 @@ def _invoke_analyzer(incident_id: str) -> None:
     )
 
 
-def _create_demo_incident(scenario_id: str) -> dict:
+def _create_demo_incident(scenario_id: str, event: dict) -> dict:
     """POST /api/demo/{scenario_id}: crea un incidente NEW desde scenarios.json.
 
     El `event.time` es la hora actual (UTC), no la fecha fija del fichero, y el
     analisis (Hito 2) se lanza de forma asincrona; su resultado queda cacheado
     por escenario.
+
+    Cuerpo opcional (hito 3): `{"params": {...}}` sustituye los parametros del
+    escenario, pero solo con un `x-admin-token` valido (misma comprobacion en
+    tiempo constante que approve). Sin token valido la peticion se rechaza con
+    403 y no se crea nada. Los parametros sustituidos se validan con las
+    mismas expresiones regulares que la remediacion real.
     """
     scenario = _scenarios().get(scenario_id)
     if scenario is None:
@@ -230,9 +260,29 @@ def _create_demo_incident(scenario_id: str) -> dict:
         # Escenario sin ficha en el catalogo: no hay tecnica ni remediacion.
         raise HttpError(400)
 
+    incident_event = dict(scenario["event"])
+    payload = _json_body(event)
+    if "params" in payload:
+        if not _admin_token_ok(_headers(event).get(ADMIN_TOKEN_HEADER)):
+            # Sin token valido no se admiten sustituciones: 403 generico.
+            raise HttpError(403)
+        overrides = payload["params"]
+        if not isinstance(overrides, dict):
+            raise HttpError(400)
+        if not set(overrides) <= _OVERRIDE_KEYS.get(scenario_id, set()):
+            # Parametro que este escenario no admite sustituir.
+            raise HttpError(400)
+        params = dict(incident_event.get("params") or {})
+        params.update(overrides)
+        try:
+            params = _validate_params(scenario_id, params)
+        except ValueError:
+            raise HttpError(400)
+        incident_event["params"] = params
+
     incident_id = _new_id()
     created_at = _now_iso()
-    incident_event = dict(scenario["event"], time=created_at)
+    incident_event["time"] = created_at
     item = {
         "pk": f"INC#{incident_id}",
         "sk": "META",
@@ -364,20 +414,19 @@ def _resource_is_lab(item: dict) -> bool:
     return False
 
 
-def _execute_remediation(item: dict) -> None:
-    """Unicas acciones reales permitidas (hito 3), con los datos ya saneados.
+def _validate_params(scenario_id: str, params: dict) -> dict:
+    """Forma valida de los parametros, con las mismas expresiones regulares
+    que la remediacion real (_SG_ID_RE, _BUCKET_RE, _CIDR_RE).
 
-    - ec2:RevokeSecurityGroupIngress: quita la regla que abrio el puerto.
-    - s3:PutPublicAccessBlock: reactiva el bloqueo de acceso publico.
+    Se usa al crear el incidente (hito 3: sustitucion con token) y antes de
+    ejecutar una accion real: los datos nunca son de confianza.
     """
-    scenario = item.get("scenario")
-    params = (item.get("event") or {}).get("params") or {}
-    if scenario == "sg-ssh-abierto":
+    if scenario_id == "sg-ssh-abierto":
         group_id = str(params.get("group_id") or "")
         protocol = params.get("protocol")
         port = params.get("port")
         cidr = str(params.get("cidr") or "")
-        if not _SG_ID_RE.fullmatch(group_id) or protocol not in ("tcp", "udp", "icmp"):
+        if not _SG_ID_RE.fullmatch(group_id) or protocol not in _PROTOCOLS:
             raise ValueError("parametros de security group invalidos")
         # DynamoDB devuelve los enteros como Decimal.
         if isinstance(port, bool) or not isinstance(port, (int, Decimal)):
@@ -387,33 +436,49 @@ def _execute_remediation(item: dict) -> None:
             raise ValueError("puerto invalido")
         if not _CIDR_RE.fullmatch(cidr):
             raise ValueError("cidr invalido")
+        return dict(params, group_id=group_id, protocol=protocol, port=port, cidr=cidr)
+    if scenario_id == "bucket-publico":
+        bucket = str(params.get("bucket") or "")
+        if not _BUCKET_RE.fullmatch(bucket):
+            raise ValueError("bucket invalido")
+        return dict(params, bucket=bucket)
+    raise ValueError("escenario sin parametros validables")
+
+
+def _execute_remediation(item: dict) -> None:
+    """Unicas acciones reales permitidas (hito 3), con los datos ya saneados.
+
+    - ec2:RevokeSecurityGroupIngress: quita la regla que abrio el puerto.
+    - s3:PutPublicAccessBlock: reactiva el bloqueo de acceso publico.
+    """
+    scenario = item.get("scenario")
+    if scenario not in _REAL_SCENARIOS:
+        raise ValueError("escenario sin remediacion real")
+    params = _validate_params(
+        scenario, (item.get("event") or {}).get("params") or {}
+    )
+    if scenario == "sg-ssh-abierto":
         _ec2().revoke_security_group_ingress(
-            GroupId=group_id,
+            GroupId=params["group_id"],
             IpPermissions=[
                 {
-                    "IpProtocol": protocol,
-                    "FromPort": port,
-                    "ToPort": port,
-                    "IpRanges": [{"CidrIp": cidr}],
+                    "IpProtocol": params["protocol"],
+                    "FromPort": params["port"],
+                    "ToPort": params["port"],
+                    "IpRanges": [{"CidrIp": params["cidr"]}],
                 }
             ],
         )
         return
-    if scenario == "bucket-publico":
-        bucket = str(params.get("bucket") or "")
-        if not _BUCKET_RE.fullmatch(bucket):
-            raise ValueError("bucket invalido")
-        _s3().put_public_access_block(
-            Bucket=bucket,
-            PublicAccessBlockConfiguration={
-                "BlockPublicAcls": True,
-                "IgnorePublicAcls": True,
-                "BlockPublicPolicy": True,
-                "RestrictPublicBuckets": True,
-            },
-        )
-        return
-    raise ValueError("escenario sin remediacion real")
+    _s3().put_public_access_block(
+        Bucket=params["bucket"],
+        PublicAccessBlockConfiguration={
+            "BlockPublicAcls": True,
+            "IgnorePublicAcls": True,
+            "BlockPublicPolicy": True,
+            "RestrictPublicBuckets": True,
+        },
+    )
 
 
 def _put_audit(
@@ -582,7 +647,7 @@ def _dispatch(method: str, path: str, event: dict) -> dict:
     if len(parts) == 3 and parts[1] == "demo":
         if method != "POST":
             raise HttpError(405)
-        return _create_demo_incident(parts[2])
+        return _create_demo_incident(parts[2], event)
 
     raise HttpError(404)
 
