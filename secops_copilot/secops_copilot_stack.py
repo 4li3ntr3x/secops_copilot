@@ -6,6 +6,7 @@ Diseno segun docs/architecture.md y docs/api-contract.md.
 from pathlib import Path
 
 from aws_cdk import (
+    Aws,
     CfnOutput,
     Duration,
     RemovalPolicy,
@@ -50,6 +51,10 @@ GEO_PROFILE_REGIONS = (
     "eu-west-1",
     "eu-central-1",
 )
+
+# Parameter SSM SecureString con el token del modo real (hito 3). Lo crea el
+# administrador fuera del stack: este codigo solo lo lee, nunca lo escribe.
+ADMIN_TOKEN_PARAM = "/secops-copilot/admin-token"
 
 
 class SecopsCopilotStack(Stack):
@@ -122,6 +127,8 @@ class SecopsCopilotStack(Stack):
             code=_lambda.Code.from_asset(CODE_DIR, exclude=CODE_EXCLUDE),
             timeout=Duration.seconds(30),
             memory_size=256,
+            # Concurrencia reservada 3: coste acotado del analisis (hito 3).
+            reserved_concurrent_executions=3,
             log_group=analyzer_log_group,
             environment={
                 "TABLE_NAME": table.table_name,
@@ -217,6 +224,8 @@ class SecopsCopilotStack(Stack):
             environment={
                 "TABLE_NAME": table.table_name,
                 "ANALYZER_FUNCTION_NAME": analyzer_fn.function_name,
+                # Parametro SSM SecureString del token de administrador.
+                "ADMIN_TOKEN_PARAM": ADMIN_TOKEN_PARAM,
             },
         )
         Tags.of(api_fn).add("secops-lab", "true")
@@ -251,8 +260,8 @@ class SecopsCopilotStack(Stack):
                 resources=[f"{table.table_arn}/index/GSI1"],
             )
         )
-        # PutItem: crear el incidente NEW en POST /api/demo/{scenario_id}.
-        # Sin Scan/Delete/Update: el Hito 3 anadira UpdateItem para decisiones.
+        # PutItem: crear el incidente NEW en POST /api/demo/{scenario_id} y
+        # registrar las entradas de auditoria (AUDIT#<iso>) de las decisiones.
         api_fn.add_to_role_policy(
             iam.PolicyStatement(
                 sid="IncidentsCreate",
@@ -266,6 +275,88 @@ class SecopsCopilotStack(Stack):
                 sid="AnalyzerInvoke",
                 actions=["lambda:InvokeFunction"],
                 resources=[analyzer_fn.function_arn],
+            )
+        )
+
+        # --- IAM de decisiones (hito 3, minimo privilegio) ------------------
+        # UpdateItem: transicion de estado de la decision (solo desde ANALYZED)
+        # y campo `decision` en el propio incidente.
+        api_fn.add_to_role_policy(
+            iam.PolicyStatement(
+                sid="IncidentDecision",
+                actions=["dynamodb:UpdateItem"],
+                resources=[table.table_arn],
+            )
+        )
+        # GetParameter: la cabecera x-admin-token se compara con el SecureString
+        # /secops-copilot/admin-token. Unico parametro al que se tiene acceso.
+        api_fn.add_to_role_policy(
+            iam.PolicyStatement(
+                sid="AdminTokenRead",
+                actions=["ssm:GetParameter"],
+                resources=[
+                    self.format_arn(
+                        service="ssm",
+                        resource="parameter",
+                        resource_name=ADMIN_TOKEN_PARAM.lstrip("/"),
+                    )
+                ],
+            )
+        )
+        # DescribeSecurityGroups (accion List): la documentacion de servicios de
+        # AWS no le admite permisos a nivel de recurso (solo la condicion
+        # ec2:Region), por lo que el recurso es '*'. Se compensa en codigo: la
+        # llamada sirve para leer la etiqueta y no se actua sin secops-lab=true,
+        # y la accion mutadora si lleva la condicion de etiqueta.
+        api_fn.add_to_role_policy(
+            iam.PolicyStatement(
+                sid="SecurityGroupRead",
+                actions=["ec2:DescribeSecurityGroups"],
+                resources=["*"],
+            )
+        )
+        # RevokeSecurityGroupIngress: recurso security-group acotado a los
+        # laboratorios por la etiqueta (aws:ResourceTag admitida, segun la
+        # referencia de autorizacion de Amazon EC2).
+        api_fn.add_to_role_policy(
+            iam.PolicyStatement(
+                sid="SecurityGroupRemediate",
+                actions=["ec2:RevokeSecurityGroupIngress"],
+                resources=[
+                    self.format_arn(
+                        service="ec2",
+                        resource="security-group",
+                        resource_name="*",
+                    )
+                ],
+                conditions={
+                    "StringEquals": {"aws:ResourceTag/secops-lab": "true"}
+                },
+            )
+        )
+        # GetBucketTagging: se usa justo para comprobar la etiqueta, por lo que
+        # no puede llevar condicion de etiqueta (con ella, un recurso sin
+        # etiqueta daria AccessDenied en vez de devolver sus etiquetas).
+        # ARN de S3: sin region ni cuenta (`arn:<particion>:s3:::*`).
+        api_fn.add_to_role_policy(
+            iam.PolicyStatement(
+                sid="BucketTaggingRead",
+                actions=["s3:GetBucketTagging"],
+                resources=[f"arn:{Aws.PARTITION}:s3:::*"],
+            )
+        )
+        # PutPublicAccessBlock: la accion IAM real de la API
+        # s3.PutPublicAccessBlock es s3:PutBucketPublicAccessBlock (no existe
+        # s3:PutPublicAccessBlock). Condicion de etiqueta admitida por la
+        # referencia de autorizacion de Amazon S3.
+        api_fn.add_to_role_policy(
+            iam.PolicyStatement(
+                sid="BucketRemediate",
+                actions=["s3:PutBucketPublicAccessBlock"],
+                resources=[f"arn:{Aws.PARTITION}:s3:::*"],
+                conditions={
+                    "StringEquals": {"aws:ResourceTag/secops-lab": "true"}
+                },
             )
         )
 

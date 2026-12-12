@@ -15,6 +15,13 @@ ALLOWED_ACTIONS = {
     "dynamodb:UpdateItem",
     "lambda:InvokeFunction",
     "bedrock:InvokeModel",
+    # Hito 3: decision y auditoria.
+    "ssm:GetParameter",  # unico parametro: /secops-copilot/admin-token
+    "ec2:DescribeSecurityGroups",  # accion List: recurso '*' documentado
+    "ec2:RevokeSecurityGroupIngress",  # unica accion real en EC2
+    "s3:GetBucketTagging",  # lectura de la etiqueta antes de actuar
+    # La accion IAM de la API s3.PutPublicAccessBlock es PutBucketPublicAccessBlock.
+    "s3:PutBucketPublicAccessBlock",  # unica accion real en S3
 }
 EXPECTED_SIDS = {
     # Lambda api
@@ -22,6 +29,13 @@ EXPECTED_SIDS = {
     "IncidentsList",
     "IncidentsCreate",
     "AnalyzerInvoke",
+    # Lambda api, hito 3 (decision y auditoria)
+    "IncidentDecision",
+    "AdminTokenRead",
+    "SecurityGroupRead",
+    "SecurityGroupRemediate",
+    "BucketTaggingRead",
+    "BucketRemediate",
     # Lambda analyzer
     "IncidentRead",
     "IncidentUpdate",
@@ -29,6 +43,20 @@ EXPECTED_SIDS = {
     "BedrockInferenceProfile",
     "BedrockFoundationModel",
 }
+# Sids cuyo recurso es la tabla de incidentes (sin tocar el GSI1 salvo listado).
+TABLE_SIDS = {
+    "IncidentsRead",
+    "IncidentsList",
+    "IncidentsCreate",
+    "IncidentDecision",
+    "IncidentRead",
+    "IncidentUpdate",
+    "AnalysisCache",
+}
+# Acciones reales de remediacion: condicion de etiqueta obligatoria.
+REMEDIATION_SIDS = {"SecurityGroupRemediate", "BucketRemediate"}
+# Etiqueta que acota el modo real al laboratorio.
+TAG_CONDITION = {"StringEquals": {"aws:ResourceTag/secops-lab": "true"}}
 
 
 def _template() -> assertions.Template:
@@ -130,6 +158,8 @@ def test_lambda_api_configuracion():
                         "TABLE_NAME": assertions.Match.any_value(),
                         # La api solo conoce el nombre del analizador.
                         "ANALYZER_FUNCTION_NAME": assertions.Match.any_value(),
+                        # Parametro SSM del token de administrador (hito 3).
+                        "ADMIN_TOKEN_PARAM": "/secops-copilot/admin-token",
                     }
                 )
             },
@@ -147,12 +177,14 @@ def test_lambda_api_configuracion():
 def test_lambda_analyzer_configuracion():
     template = _template()
 
-    # Timeout explicito de 30 s (AGENTS.md) y precios en variables de entorno.
+    # Timeout explicito de 30 s (AGENTS.md), precios en variables de entorno y
+    # concurrencia reservada 3 para acotar el coste del analisis (hito 3).
     template.has_resource_properties(
         "AWS::Lambda::Function",
         {
             "Handler": "analyzer.handler.handler",
             "Timeout": 30,
+            "ReservedConcurrentExecutions": 3,
             "Environment": {
                 "Variables": assertions.Match.object_like(
                     {
@@ -259,7 +291,33 @@ def test_iam_minimo_privilegio():
             assert analyzer_id in joined, f"{sid}: recurso acotado al analizador"
             assert "Fn::GetAtt" in joined, f"{sid}: debe referenciar la funcion"
             assert "*" not in joined, f"{sid}: recurso con comodin"
-        else:
+        elif sid == "SecurityGroupRead":
+            # Documentado en la referencia de autorizacion de EC2: Describe es
+            # accion List y no admite permisos a nivel de recurso. Compensado en
+            # codigo: solo se leen etiquetas y no se actua sin secops-lab=true.
+            assert actions == ["ec2:DescribeSecurityGroups"], actions
+            assert resources == ["*"], f"{sid}: la accion List exige recurso '*'"
+        elif sid in REMEDIATION_SIDS:
+            # Recursos acotados + condicion de etiqueta en ambas acciones.
+            assert statement.get("Condition") == TAG_CONDITION, (
+                f"{sid}: falta la condicion aws:ResourceTag/secops-lab=true"
+            )
+            if sid == "SecurityGroupRemediate":
+                assert "security-group" in joined, sid
+            else:
+                assert ":s3:::" in joined, sid
+        elif sid == "BucketTaggingRead":
+            # Lectura de etiquetas: no puede llevar condicion de etiqueta (con
+            # ella, un recurso sin etiqueta daria AccessDenied en vez de la
+            # etiqueta que hay que comprobar).
+            assert actions == ["s3:GetBucketTagging"], actions
+            assert ":s3:::" in joined, sid
+            assert "Condition" not in statement, f"{sid}: sin condicion de etiqueta"
+        elif sid == "AdminTokenRead":
+            # Unico parametro SSM al que se tiene acceso.
+            assert actions == ["ssm:GetParameter"], actions
+            assert ":parameter/secops-copilot/admin-token" in joined, sid
+        elif sid in TABLE_SIDS:
             # Todo lo demas son operaciones sobre la tabla de incidentes.
             for item in dumped:
                 assert any(
@@ -267,12 +325,10 @@ def test_iam_minimo_privilegio():
                 ), f"{sid}: recurso acotado a la tabla, no a {item}"
             if sid == "IncidentsList":
                 assert "/index/GSI1" in joined, f"{sid}: debe apuntar al GSI1"
-            elif sid.startswith("Incidents") or sid in {
-                "IncidentRead",
-                "IncidentUpdate",
-                "AnalysisCache",
-            }:
+            else:
                 assert "/index/" not in joined, f"{sid}: no debe tocar el GSI1"
+        else:
+            raise AssertionError(f"sid sin justificacion: {sid}")
 
 
 def test_iam_bedrock_sin_ids_de_cuenta_en_el_codigo():
