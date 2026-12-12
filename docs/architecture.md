@@ -78,6 +78,37 @@ Verificar cada tecnica en attack.mitre.org antes de usarla.
 - Deduplica por EventId con escritura condicional en DynamoDB.
 - Filtra: solo puerto 22 con 0.0.0.0/0 para el security group.
 
+## Web estatica (hito 4)
+- `web/` con `index.html`, `style.css` y `app.js`: pagina unica en espanol,
+  sin framework ni build. Botones de los 3 escenarios, lista de incidentes,
+  detalle (severidad, resumen, tecnica MITRE, remediacion propuesta,
+  recurso del incidente en solo lectura), decision (aprobar simulado,
+  rechazar y aprobar en real con modo admin) y auditoria.
+- **Bucket S3 privado**: `BlockPublicAccess` al 100%, HTTPS obligatorio,
+  `RemovalPolicy.DESTROY` y auto-eliminacion de objetos. La bucket policy
+  solo admite `s3:GetObject` a `cloudfront.amazonaws.com` con la condicion
+  `AWS:SourceArn` de la distribution (OAC) y niega cualquier plano sin TLS.
+- **CloudFront** con `OriginAccessControl`, raiz `index.html`, solo
+  GET/HEAD/OPTIONS, `redirect-to-HTTPS` y `PriceClass_100`.
+- **`config.json` lo genera el stack** en el `BucketDeployment` (junto a los
+  assets de `web/`): contiene `api_base_url` con la Function URL, que la pagina
+  lee con `fetch`. La URL de la API no esta escrita en ningun fichero de `web/`.
+- **Cabeceras de seguridad** con `ResponseHeadersPolicy`: CSP restrictiva
+  (`default-src 'self'; script-src 'self'; style-src 'self'; connect-src 'self'
+  <function-url>; object-src 'none'; base-uri 'none'; form-action 'none';
+  frame-ancestors 'none'`), `X-Content-Type-Options: nosniff` y
+  `Referrer-Policy: no-referrer`. Por eso la pagina no usa scripts ni estilos
+  en linea ni manejadores `on*`.
+- **Token de administrador solo en memoria**: variable `adminToken` de
+  `app.js`; el campo se vacia al activarlo y jamas se escribe en
+  `localStorage`, `sessionStorage`, cookies ni la URL. Viaja en la cabecera
+  `x-admin-token` de las peticiones POST.
+- **Datos de la API sin interpretar**: todo el texto que llega del servidor se
+  inserta con `textContent` (nunca `innerHTML`); el enlace MITRE solo se
+  monta si la URL empieza por `https://`.
+- Salida `WebsiteUrl` (`https://<distribution>`). Todos los recursos, incluidos
+  los helpers de CDK, llevan `project=secops-copilot` y `secops-lab=true`.
+
 ## Seguridad y costes
 - Demo publica sin login: botones con escenarios predefinidos, analisis cacheado, aprobacion simulada.
 - Modo administrador: cabecera `x-admin-token` comparada con un parametro de SSM; permite la remediacion real, solo sobre recursos con `secops-lab=true`.

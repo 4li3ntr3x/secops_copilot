@@ -4,8 +4,21 @@ Copiloto de seguridad para AWS: detecta cambios de riesgo, los explica, propone 
 correccion y espera la decision de una persona. El diseno esta en `docs/`
 (arquitectura, contrato de la API y prompts por hito).
 
-## Estado: hito 3 (decision y auditoria)
+## Estado: hito 4 (web estatica)
 
+- **Web** `web/` (HTML + CSS + JS sin framework ni build, en espanol):
+  botones de los 3 escenarios con recurso concreto opcional (modo admin),
+  lista de incidentes, detalle con informe, decision
+  (aprobar simulado / rechazar / aprobar en real) y auditoria. Texto de la
+  API siempre con `textContent` (sin `innerHTML`); el token de administrador
+  solo vive en memoria, nunca en `localStorage` ni en la URL.
+- **S3 privado + CloudFront con OAC**: bucket bloqueado al 100% y politica
+  que solo permite `s3:GetObject` a la distribution; cabeceras de seguridad
+  con `ResponseHeadersPolicy` (CSP restrictiva que solo admite la propia API,
+  `nosniff` y `no-referrer`).
+- **`config.json` generado por el stack** en el despliegue: la URL de la API
+  (Function URL) no esta escrita en el codigo de la pagina. Salida
+  `WebsiteUrl` con la direccion de CloudFront.
 - **DynamoDB** tabla unica `secops-incidents` (bajo demanda, clave `pk`/`sk` y
   `GSI1` por fecha de creacion para el listado; auditoria en `AUDIT#<iso>`).
 - **Lambda `api`** (Python 3.12, 256 MB, timeout 10 s, concurrencia reservada 5,
@@ -62,7 +75,9 @@ cdk deploy       # solo con OK previo, segun AGENTS.md
 ```
 
 La region `eu-north-1` esta fijada en `app.py`. Ningun comando de despliegue se
-ejecuta sin OK explicito.
+ejecuta sin OK explicito. Tras el despliegue, la salida `WebsiteUrl` es la
+direccion de la web (CloudFront), que lee su `config.json` generado por el
+propio stack.
 
 Para el modo real de decision, el administrador crea (y nunca este stack) el
 parametro SecureString que la API solo lee:

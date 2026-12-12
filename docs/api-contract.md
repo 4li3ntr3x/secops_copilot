@@ -2,6 +2,10 @@
 
 Una unica Lambda `api` con Function URL (CORS abierto en el MVP). Todas las respuestas son JSON. Errores: `{"error": "mensaje fijo"}` con 400, 403, 404, 405 o 502.
 
+La web estatica (hito 4) consume esta API con la URL que el stack escribe en
+`config.json` al desplegar (junto a los assets de `web/`); esa es la unica URL
+que la CSP de CloudFront permite en `connect-src`.
+
 | Metodo y ruta | Acceso | Descripcion |
 |---|---|---|
 | GET /api/health | publico | `{"ok": true}` |
