@@ -316,6 +316,24 @@ def test_cache_por_escenario_no_vuelve_a_llamar_a_bedrock(stubs):
     assert result["severity"] == "HIGH"
 
 
+def test_incidente_de_cloudtrail_no_usa_la_cache(stubs):
+    """Un evento real (source=cloudtrail) siempre pasa por el modelo.
+
+    No hay `get_item` de CACHE# ni `put_item` de la cache: el Stubber falla si
+    el analizador hace llamadas que no se han preparado, y el fixture comprueba
+    que no queda ninguna pendiente.
+    """
+    item = dict(incident(), source="cloudtrail")
+    stub_incident(stubs, item)
+    stubs.bedrock.add_response("converse", converse_response(), expected_converse(item))
+    stubs.ddb.add_response("update_item", {}, None)
+
+    result = analyzer.handler(payload(), None)
+
+    assert result["status"] == "ANALYZED"
+    assert result["severity"] == "HIGH"  # suelo del catalogo
+
+
 def test_cache_es_best_effort(stubs):
     """Si la cache no se puede guardar, el analisis sigue siendo ANALYZED."""
     stub_incident(stubs)

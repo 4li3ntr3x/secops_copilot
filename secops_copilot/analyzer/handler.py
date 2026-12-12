@@ -11,7 +11,9 @@ Flujo:
 
 Notas de diseno:
 - La cache por escenario evita repetir la llamada al modelo en la demo; su
-  escritura es best-effort para no invalidar un analisis correcto.
+  escritura es best-effort para no invalidar un analisis correcto. Solo se
+  usa con `source == "demo"`: los incidentes de CloudTrail (hito 5) siempre
+  pasan por el modelo.
 - Las escrituras usan ConditionExpression sobre el estado NEW para no pisar una
   decision posterior (Hito 3) si la invocacion asincrona llega tarde.
 """
@@ -100,6 +102,8 @@ SYSTEM_PROMPT = (
 )
 
 _INCIDENT_ID_RE = re.compile(r"[0-9a-f]{32}")
+# Origen de los incidentes de la demo: los unicos que usan la cache.
+DEMO_SOURCE = "demo"
 # Solo se transiciona desde NEW (ver docs/architecture.md: estados).
 _EXPECTED_STATUS = "NEW"
 _CONDITION = "attribute_exists(pk) AND #status = :expected"
@@ -288,7 +292,11 @@ def _analyze(incident: dict) -> dict:
     if entry is None:
         raise AnalysisError("escenario sin ficha en el catalogo")
 
-    cached = _load_cache(scenario_id)
+    # La cache por escenario es solo para la demo: un evento real de CloudTrail
+    # (hito 5) se analiza siempre con el modelo y nunca escribe la cache, para
+    # no heredar ni contaminar el resumen sintetico del escenario.
+    use_cache = incident.get("source") == DEMO_SOURCE
+    cached = _load_cache(scenario_id) if use_cache else None
     if cached is not None:
         model_report = {
             "severity": cached["severity"],
@@ -308,11 +316,12 @@ def _analyze(incident: dict) -> dict:
         response = _converse(build_prompt(safe_event))
         model_report = _extract_model_report(response)
         usage = _extract_usage(response)
-        try:
-            _save_cache(scenario_id, model_report)
-        except (ClientError, BotoCoreError):
-            # La cache es best-effort: no invalida un analisis correcto.
-            logger.exception("no se pudo guardar la cache: %s", scenario_id)
+        if use_cache:
+            try:
+                _save_cache(scenario_id, model_report)
+            except (ClientError, BotoCoreError):
+                # La cache es best-effort: no invalida un analisis correcto.
+                logger.exception("no se pudo guardar la cache: %s", scenario_id)
 
     return _build_report(model_report, entry, usage)
 
