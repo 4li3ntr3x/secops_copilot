@@ -45,6 +45,9 @@ Verificar cada tecnica en attack.mitre.org antes de usarla.
 - Descartar: accessKeyId, principalId, accountId, ARN de Identity Center, sesion completa.
 - Enmascarar: ARN (`...:role/NombreRol`, sin cuenta) e IP (`203.0.113.x`).
 - Al modelo solo: eventName, eventTime, region, tipo de identidad, nombre del rol, IP enmascarada, cliente y los parametros relevantes (puerto, protocolo, CIDR, bucket).
+- En los incidentes de CloudTrail (hito 5) el recolector es mas estricto: IP
+  `oculta`, cliente solo por familia y actor solo el rol del sessionIssuer (ver
+  "Recolector").
 
 ## Remediacion real (hito 3)
 - Token: cabecera `x-admin-token` comparada en tiempo constante con el parametro
@@ -106,8 +109,18 @@ Verificar cada tecnica en attack.mitre.org antes de usarla.
   - `DeletePublicAccessBlock`: `bucket`;
   - `CreateAccessKey`: `user_name` y `status` (nunca el id de la clave).
   Los parametros se validan con las mismas expresiones regulares que la
-  remediacion real; el cliente se recorta a 128 caracteres sin caracteres de
-  control y una IPv6 se guarda como `oculta`. Despues se aplica `sanitize.py`.
+  remediacion real. Despues se aplica `sanitize.py`.
+- Datos del actor (los incidentes se ven en la API publica, sin login):
+  - `source_ip_masked` es siempre `oculta`: no se guarda ningun octeto de la
+    IP de origen (ni enmascarada, ni IPv6, ni nombre de servicio);
+  - `client` es solo la familia del cliente: `aws-cli`, `console`, `sdk`,
+    `cloudformation`, `terraform`, `servicio-aws` u `otro`, sin version,
+    sistema operativo, kernel, lenguaje ni comando del user agent;
+  - `actor_name` es solo el nombre del rol del `sessionIssuer` de un rol
+    asumido. Nunca el nombre de sesion (ni se deduce del ARN de la sesion), ni
+    el de un usuario IAM, federado o root: en esos casos no hay `actor_name`.
+  - Esto aplica a `source: "cloudtrail"`; los escenarios de la demo son
+    sinteticos y conservan sus valores de ejemplo.
 - Incidente `source: "cloudtrail"`, `event.time` = hora del evento, y analisis
   asincrono como en la API. Estos incidentes no usan la cache por escenario:
   la cache es solo para `source: "demo"`.
