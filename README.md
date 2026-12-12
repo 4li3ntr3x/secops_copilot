@@ -15,9 +15,13 @@ correccion y espera la decision de una persona. El diseno esta en `docs/`
   - `GET /api/incidents/{id}` → objeto incidente con `report`, `decision` y `audit`
   - `POST /api/demo/{scenario_id}` → crea un incidente `NEW` (con `event.time` =
     hora actual en UTC) y lanza el analisis de forma asincrona; si la invocacion
-    falla responde igualmente 201 y el fallo solo va al log
+    falla responde igualmente 201 y el fallo solo va al log. Cuerpo opcional
+    `{"params": {...}}` para sustituir los parametros del escenario, solo con
+    `x-admin-token` valido y validado con las mismas expresiones regulares que
+    la remediacion real (sin token → 403)
   - `POST /api/incidents/{id}/approve` y `/reject` → decision **solo desde
     `ANALYZED`**, con escritura condicionada al estado y entrada de auditoria
+    (sin `pk`/`sk` en la respuesta: la hora va en `at`)
 - **Lambda `analyzer`** (timeout 30 s, concurrencia reservada 3): **Bedrock
   Converse con tool use forzado** (`registrar_informe`: severidad, resumen sin
   palabras de severidad y puntuacion de 0 a 100, `maxTokens` limitado). La

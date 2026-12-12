@@ -7,7 +7,7 @@ Una unica Lambda `api` con Function URL (CORS abierto en el MVP). Todas las resp
 | GET /api/health | publico | `{"ok": true}` |
 | GET /api/incidents | publico | Lista (max. 50), mas nuevos primero |
 | GET /api/incidents/{id} | publico | Detalle con informe, decision y auditoria |
-| POST /api/demo/{scenario_id} | publico | Crea un incidente desde un escenario sintetico y lanza el analisis (cacheado por escenario) |
+| POST /api/demo/{scenario_id} | publico / token (params) | Crea un incidente desde un escenario sintetico y lanza el analisis (cacheado por escenario); cuerpo opcional `{"params": {...}}` solo con `x-admin-token` |
 | POST /api/incidents/{id}/approve | publico (simulada) / token (real) | Cuerpo `{"mode": "simulated" o "real", "note": "..."}` |
 | POST /api/incidents/{id}/reject | publico | Cuerpo `{"note": "..."}` |
 
@@ -43,21 +43,40 @@ audita `result: ERROR` y la respuesta es 502.
 
 ### Auditoria
 
-Cada decision o denegacion crea una entrada pk `INC#<id>`, sk `AUDIT#<iso>`:
+Cada decision o denegacion crea una entrada en DynamoDB con pk `INC#<id>` y sk
+`AUDIT#<iso>`; en las respuestas esa entrada sale **sin `pk` ni `sk`** y con la
+hora en `at` (el contenido de `sk` sin el prefijo `AUDIT#`):
 
 ```json
 {"action": "APPROVE", "by": "demo o admin", "mode": "simulated o real",
  "result": "APPROVED_SIMULATED | APPROVED_EXECUTED | REJECTED | DENIED | ERROR",
  "reason": "token_invalido | modo_no_permitido | recurso_sin_etiqueta | datos_invalidos | ejecucion_fallida",
- "note": ""}
+ "note": "", "at": "2026-12-12T12:00:00Z"}
 ```
 
 `reason` solo aparece en denegaciones y fallos; `by` es `admin` cuando el token
 es valido y `demo` en el resto. El token presentado nunca se guarda.
 
+### Params sustituidos en el demo (hito 3)
+
+`POST /api/demo/{scenario_id}` acepta un cuerpo JSON opcional
+`{"params": {...}}` que **sustituye los parametros del escenario** (los no
+indicados se conservan):
+
+- Exige la cabecera `x-admin-token` valida (misma comprobacion en tiempo
+  constante que `approve`). Sin token valido: **403** `{"error": "Prohibido"}`
+  y no se crea nada.
+- Solo se admiten los parametros de remediacion de cada escenario:
+  `group_id`, `protocol`, `port`, `cidr` en `sg-ssh-abierto` y `bucket` en
+  `bucket-publico`. `clave-iam-nueva` no admite sustitucion.
+- Los valores se validan con las mismas expresiones regulares que la
+  remediacion real (`_SG_ID_RE`, `_BUCKET_RE`, `_CIDR_RE`): invalidos o
+  desconocidos → **400**.
+- Sin `params` en el cuerpo el comportamiento es el de siempre (publico).
+
 Ademas, `POST /api/demo/{scenario_id}` devuelve **201** aunque falle la
 invocacion asincrona del analizador: el incidente queda en `NEW` y el fallo
-solo va al log.
+solo va al log. Un cuerpo que no es JSON valido responde 400.
 
 ## Objeto incidente
 
@@ -80,6 +99,9 @@ solo va al log.
 ```
 
 `decision`, una vez decidida: `{"by": "demo o admin", "at": "", "mode": "", "note": ""}`.
+
+`audit` es una lista de entradas sin las claves internas `pk`/`sk`:
+`{"action", "by", "mode", "result", "note", "at", "reason"?}`.
 
 El `event.time` de un incidente creado por la API es la hora actual (UTC), no
 la fecha fija del fichero de escenarios.
