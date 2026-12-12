@@ -5,21 +5,27 @@ Notas de diseno:
   funcion el navegador recibe cabeceras duplicadas y rechaza la respuesta.
 - Los datos del evento entrante no son de confianza (posible inyeccion): solo se
   usan como metodo/ruta, nunca como instruccion ni como parte del prompt.
-- Los mensajes de error son fijos (400, 404, 405, 502).
+- Los mensajes de error son fijos (400, 403, 404, 405, 502).
+- El modo real de decision (hito 3) solo actua sobre recursos con la etiqueta
+  secops-lab=true y siempre deja una entrada en la auditoria del incidente.
 """
 
 from __future__ import annotations
 
+import base64
+import binascii
+import hmac
 import json
 import logging
 import os
+import re
 import uuid
 from datetime import datetime, timezone
 from decimal import Decimal
 from pathlib import Path
 
 import boto3
-from botocore.exceptions import ClientError
+from botocore.exceptions import BotoCoreError, ClientError
 from boto3.dynamodb.conditions import Key
 
 if __package__:
@@ -43,8 +49,27 @@ ERRORS: dict[int, str] = {
 # Listado de incidentes: maximo 50, mas nuevos primero (GSI1)
 MAX_INCIDENTS = 50
 
+# Decisiones (hito 3): POST /api/incidents/{id}/approve | /reject
+DECISION_ACTIONS = ("approve", "reject")
+
+# Cabecera de administrador para el modo real; el valor se compara con el
+# parametro SSM SecureString (lo crea el administrador, no este stack).
+ADMIN_TOKEN_HEADER = "x-admin-token"
+
+# La nota de la decision se guarda acotada y sin datos sensibles del incidente.
+NOTE_MAX = 200
+
+# Formas validas de los datos con los que se actua en modo real: los parametros
+# del incidente no son de confianza, se validan antes de llamar a AWS.
+_SG_ID_RE = re.compile(r"sg-[0-9a-f]{8,17}")
+_BUCKET_RE = re.compile(r"[a-z0-9][a-z0-9.-]{1,61}[a-z0-9]")
+_CIDR_RE = re.compile(r"\d{1,3}(\.\d{1,3}){3}/\d{1,2}")
+
 _TABLE = None
 _LAMBDA = None
+_SSM = None
+_EC2 = None
+_S3 = None
 _SCENARIOS = None
 
 
@@ -70,6 +95,30 @@ def _lambda():
     if _LAMBDA is None:
         _LAMBDA = boto3.client("lambda")
     return _LAMBDA
+
+
+def _ssm():
+    """Cliente SSM: token de administrador del modo real (se inyecta en tests)."""
+    global _SSM
+    if _SSM is None:
+        _SSM = boto3.client("ssm")
+    return _SSM
+
+
+def _ec2():
+    """Cliente EC2: etiquetas del security group y revocacion (se inyecta en tests)."""
+    global _EC2
+    if _EC2 is None:
+        _EC2 = boto3.client("ec2")
+    return _EC2
+
+
+def _s3():
+    """Cliente S3: etiquetas del bucket y bloqueo de acceso publico (tests)."""
+    global _S3
+    if _S3 is None:
+        _S3 = boto3.client("s3")
+    return _S3
 
 
 def _scenarios() -> dict:
@@ -138,17 +187,21 @@ def _list_incidents() -> dict:
     return _response(200, {"incidents": incidents})
 
 
+def _audit_entries(pk: str) -> list:
+    """Entradas de auditoria del incidente (sk AUDIT#<iso>), en orden."""
+    return _table().query(
+        KeyConditionExpression=Key("pk").eq(pk) & Key("sk").begins_with("AUDIT#"),
+        ScanIndexForward=True,
+    ).get("Items", [])
+
+
 def _get_incident(incident_id: str) -> dict:
     """GET /api/incidents/{id}: detalle con informe, decision y auditoria."""
     pk = f"INC#{incident_id}"
     item = _table().get_item(Key={"pk": pk, "sk": "META"}).get("Item")
     if item is None:
         raise HttpError(404)
-    audit = _table().query(
-        KeyConditionExpression=Key("pk").eq(pk) & Key("sk").begins_with("AUDIT#"),
-        ScanIndexForward=True,
-    ).get("Items", [])
-    return _response(200, _incident_view(item, audit))
+    return _response(200, _incident_view(item, _audit_entries(pk)))
 
 
 def _invoke_analyzer(incident_id: str) -> None:
@@ -197,13 +250,311 @@ def _create_demo_incident(scenario_id: str) -> dict:
     try:
         _invoke_analyzer(incident_id)
     except Exception:
-        # El incidente ya existe (queda NEW): se responde con el error fijo.
+        # El incidente ya existe (queda NEW) y se responde igualmente con 201:
+        # el fallo de la invocacion asincrona solo va al log (hito 3).
         logger.exception("no se pudo lanzar el analisis: %s", incident_id)
-        raise HttpError(502)
     return _response(201, _incident_view(item, []))
 
 
-def _dispatch(method: str, path: str) -> dict:
+# --- Decision y auditoria (hito 3) -------------------------------------------
+
+def _headers(event: dict) -> dict:
+    """Cabeceras en minusculas (Function URL ya las normaliza, pero por si acaso)."""
+    raw = event.get("headers") or {}
+    return {str(key).lower(): value for key, value in raw.items() if value is not None}
+
+
+def _json_body(event: dict) -> dict:
+    """Cuerpo JSON de la peticion; vacio o invalido no inventa nada."""
+    raw = event.get("body")
+    if event.get("isBase64Encoded") and isinstance(raw, str):
+        try:
+            raw = base64.b64decode(raw).decode("utf-8")
+        except (binascii.Error, UnicodeDecodeError):
+            raise HttpError(400)
+    if raw in (None, ""):
+        return {}
+    try:
+        payload = json.loads(raw)
+    except ValueError:
+        raise HttpError(400)
+    if not isinstance(payload, dict):
+        raise HttpError(400)
+    return payload
+
+
+def _decision_input(action: str, payload: dict) -> tuple[str, str]:
+    """Valida el cuerpo de la decision: modo simulado por defecto.
+
+    El rechazo no ejecuta nada: su modo es siempre simulado.
+    """
+    if action == "reject":
+        mode = "simulated"
+    else:
+        mode = payload.get("mode") or "simulated"
+        if mode not in ("simulated", "real"):
+            raise HttpError(400)
+    note = payload.get("note") or ""
+    if not isinstance(note, str):
+        raise HttpError(400)
+    return mode, note.strip()[:NOTE_MAX]
+
+
+def _admin_token_ok(presented: str | None) -> bool:
+    """True si la cabecera coincide con el parametro SSM SecureString.
+
+    La comparacion es en tiempo constante (hmac.compare_digest) y cualquier
+    fallo (sin parametro, sin permisos) se traduce en 403 con mensaje generico.
+    """
+    if not presented:
+        return False
+    try:
+        expected = _ssm().get_parameter(
+            Name=os.environ["ADMIN_TOKEN_PARAM"], WithDecryption=True
+        )["Parameter"]["Value"]
+    except (ClientError, BotoCoreError, KeyError, TypeError):
+        logger.exception("no se pudo leer el token de administrador")
+        return False
+    return hmac.compare_digest(
+        str(presented).encode("utf-8"), str(expected).encode("utf-8")
+    )
+
+
+def _resource_is_lab(item: dict) -> bool:
+    """True solo si el recurso del incidente tiene la etiqueta secops-lab=true.
+
+    Se comprueba en el propio recurso (DescribeSecurityGroups / GetBucketTagging)
+    antes de actuar: la etiqueta es la unica garantia de que es del laboratorio.
+    """
+    scenario = item.get("scenario")
+    params = (item.get("event") or {}).get("params") or {}
+    if scenario == "sg-ssh-abierto":
+        group_id = str(params.get("group_id") or "")
+        if not _SG_ID_RE.fullmatch(group_id):
+            return False
+        try:
+            groups = _ec2().describe_security_groups(GroupIds=[group_id]).get(
+                "SecurityGroups"
+            ) or []
+        except ClientError as exc:
+            code = exc.response.get("Error", {}).get("Code")
+            # Grupo inexistente o mal formado: no hay nada etiquetado que actuar.
+            if code in {"InvalidGroup.NotFound", "InvalidGroupId.Malformed"}:
+                return False
+            raise
+        if not groups:
+            return False
+        tags = {tag.get("Key"): tag.get("Value") for tag in groups[0].get("Tags") or []}
+        return tags.get("secops-lab") == "true"
+    if scenario == "bucket-publico":
+        bucket = str(params.get("bucket") or "")
+        if not _BUCKET_RE.fullmatch(bucket):
+            return False
+        try:
+            tag_set = _s3().get_bucket_tagging(Bucket=bucket).get("TagSet") or []
+        except ClientError as exc:
+            code = exc.response.get("Error", {}).get("Code")
+            # Sin etiquetas o bucket inexistente: no esta etiquetado.
+            if code in {"NoSuchTagSet", "NoSuchTagSetError", "NoSuchBucket", "NotFound"}:
+                return False
+            raise
+        tags = {tag.get("Key"): tag.get("Value") for tag in tag_set}
+        return tags.get("secops-lab") == "true"
+    # Escenario sin remediacion real en el catalogo.
+    return False
+
+
+def _execute_remediation(item: dict) -> None:
+    """Unicas acciones reales permitidas (hito 3), con los datos ya saneados.
+
+    - ec2:RevokeSecurityGroupIngress: quita la regla que abrio el puerto.
+    - s3:PutPublicAccessBlock: reactiva el bloqueo de acceso publico.
+    """
+    scenario = item.get("scenario")
+    params = (item.get("event") or {}).get("params") or {}
+    if scenario == "sg-ssh-abierto":
+        group_id = str(params.get("group_id") or "")
+        protocol = params.get("protocol")
+        port = params.get("port")
+        cidr = str(params.get("cidr") or "")
+        if not _SG_ID_RE.fullmatch(group_id) or protocol not in ("tcp", "udp", "icmp"):
+            raise ValueError("parametros de security group invalidos")
+        # DynamoDB devuelve los enteros como Decimal.
+        if isinstance(port, bool) or not isinstance(port, (int, Decimal)):
+            raise ValueError("puerto invalido")
+        port = int(port)
+        if not 0 <= port <= 65535:
+            raise ValueError("puerto invalido")
+        if not _CIDR_RE.fullmatch(cidr):
+            raise ValueError("cidr invalido")
+        _ec2().revoke_security_group_ingress(
+            GroupId=group_id,
+            IpPermissions=[
+                {
+                    "IpProtocol": protocol,
+                    "FromPort": port,
+                    "ToPort": port,
+                    "IpRanges": [{"CidrIp": cidr}],
+                }
+            ],
+        )
+        return
+    if scenario == "bucket-publico":
+        bucket = str(params.get("bucket") or "")
+        if not _BUCKET_RE.fullmatch(bucket):
+            raise ValueError("bucket invalido")
+        _s3().put_public_access_block(
+            Bucket=bucket,
+            PublicAccessBlockConfiguration={
+                "BlockPublicAcls": True,
+                "IgnorePublicAcls": True,
+                "BlockPublicPolicy": True,
+                "RestrictPublicBuckets": True,
+            },
+        )
+        return
+    raise ValueError("escenario sin remediacion real")
+
+
+def _put_audit(
+    pk: str,
+    incident_id: str,
+    action: str,
+    by: str,
+    mode: str,
+    result: str,
+    reason: str,
+    note: str,
+    at: str | None = None,
+) -> None:
+    """Entrada de auditoria (sk AUDIT#<iso>): quien, modo y resultado.
+
+    Sin datos sensibles: ni el token presentado, ni identificadores del recurso.
+    """
+    entry = {
+        "pk": pk,
+        "sk": f"AUDIT#{at or _now_iso()}",
+        "action": action.upper(),
+        "by": by,
+        "mode": mode,
+        "result": result,
+        "note": note,
+    }
+    if reason:
+        entry["reason"] = reason
+    _table().put_item(Item=entry)
+    logger.info(
+        "auditoria: incident=%s accion=%s resultado=%s motivo=%s",
+        incident_id,
+        action,
+        result,
+        reason or "-",
+    )
+
+
+def _deny(
+    pk: str,
+    incident_id: str,
+    action: str,
+    mode: str,
+    reason: str,
+    note: str,
+    by: str,
+) -> None:
+    """Rechazo en modo real: se audita y se responde 403 con mensaje generico."""
+    _put_audit(pk, incident_id, action, by, mode, "DENIED", reason, note)
+    raise HttpError(403)
+
+
+def _decide(action: str, incident_id: str, event: dict) -> dict:
+    """POST /api/incidents/{id}/approve | /reject (hito 3).
+
+    Solo desde ANALYZED y con la escritura condicionada al estado: una decision
+    tardia no pisa otra posterior. El modo real exige token de administrador y
+    recurso con secops-lab=true; todo resultado (ejecutado o denegado) queda en
+    la auditoria del incidente.
+    """
+    payload = _json_body(event)
+    mode, note = _decision_input(action, payload)
+    headers = _headers(event)
+
+    pk = f"INC#{incident_id}"
+    item = _table().get_item(Key={"pk": pk, "sk": "META"}).get("Item")
+    if item is None:
+        raise HttpError(404)
+    if item.get("status") != "ANALYZED":
+        # Estado no permitido: 403 generico y sin auditoria (no hay decision
+        # que registrar; la condicion de la escritura cubre las carreras).
+        raise HttpError(403)
+
+    by = "demo"
+    if mode == "real":
+        if not _admin_token_ok(headers.get(ADMIN_TOKEN_HEADER)):
+            _deny(pk, incident_id, action, mode, "token_invalido", note, by)
+        by = "admin"
+        entry = catalog.get(item.get("scenario"))
+        if entry is None or "real" not in entry["remediation"]["modes"]:
+            # Catalogo acotado a modo simulado (clave-iam-nueva).
+            _deny(pk, incident_id, action, mode, "modo_no_permitido", note, by)
+        if not _resource_is_lab(item):
+            _deny(pk, incident_id, action, mode, "recurso_sin_etiqueta", note, by)
+        try:
+            _execute_remediation(item)
+        except ValueError:
+            logger.warning("datos de remediacion invalidos: %s", incident_id)
+            _deny(pk, incident_id, action, mode, "datos_invalidos", note, by)
+        except ClientError:
+            # Sin cambio de estado: el incidente sigue ANALYZED para reintentar.
+            _put_audit(
+                pk, incident_id, action, by, mode, "ERROR", "ejecucion_fallida", note
+            )
+            logger.exception("remediacion fallida: %s", incident_id)
+            raise HttpError(502)
+
+    if action == "reject":
+        status = "REJECTED"
+    elif mode == "real":
+        status = "APPROVED_EXECUTED"
+    else:
+        status = "APPROVED_SIMULATED"
+
+    decided_at = _now_iso()
+    decision = {"by": by, "at": decided_at, "mode": mode, "note": note}
+    try:
+        _table().update_item(
+            Key={"pk": pk, "sk": "META"},
+            UpdateExpression="SET #status = :status, #decision = :decision",
+            ExpressionAttributeNames={"#status": "status", "#decision": "decision"},
+            ExpressionAttributeValues={
+                ":status": status,
+                ":decision": decision,
+                ":expected": "ANALYZED",
+            },
+            ConditionExpression="attribute_exists(pk) AND #status = :expected",
+        )
+    except ClientError as exc:
+        if (
+            exc.response.get("Error", {}).get("Code")
+            != "ConditionalCheckFailedException"
+        ):
+            raise
+        # Otra decision gano la carrera: ni se audita ni se pisa su resultado.
+        raise HttpError(403)
+    _put_audit(pk, incident_id, action, by, mode, status, "", note, at=decided_at)
+    logger.info(
+        "decision: incident=%s accion=%s estado=%s por=%s",
+        incident_id,
+        action,
+        status,
+        by,
+    )
+    view = _incident_view(
+        dict(item, status=status, decision=decision), _audit_entries(pk)
+    )
+    return _response(200, view)
+
+
+def _dispatch(method: str, path: str, event: dict) -> dict:
     parts = [part for part in path.split("/") if part]
     if parts[:1] != ["api"]:
         raise HttpError(404)
@@ -223,6 +574,11 @@ def _dispatch(method: str, path: str) -> dict:
             raise HttpError(405)
         return _get_incident(parts[2])
 
+    if len(parts) == 4 and parts[1] == "incidents" and parts[3] in DECISION_ACTIONS:
+        if method != "POST":
+            raise HttpError(405)
+        return _decide(parts[3], parts[2], event)
+
     if len(parts) == 3 and parts[1] == "demo":
         if method != "POST":
             raise HttpError(405)
@@ -239,9 +595,9 @@ def handler(event: dict, context) -> dict:
     path = event.get("rawPath") or event.get("path") or "/"
 
     try:
-        return _dispatch(method, path)
+        return _dispatch(method, path, event)
     except HttpError as exc:
         return _error(exc.status)
     except ClientError:
-        logger.exception("fallo de DynamoDB en %s %s", method, path)
+        logger.exception("fallo de AWS en %s %s", method, path)
         return _error(502)
