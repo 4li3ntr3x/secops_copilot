@@ -15,9 +15,14 @@ Aprobacion -> simulada o real acotada por etiqueta secops-lab=true -> auditoria 
 ## Estados
 NEW -> ANALYZED -> APPROVED_SIMULATED | APPROVED_EXECUTED | REJECTED | FAILED
 
+Si Bedrock falla, el incidente pasa a FAILED con un mensaje generico
+(`No se pudo completar el analisis`); el detalle solo va a los logs.
+
 ## DynamoDB (tabla unica `secops-incidents`, bajo demanda)
 - Incidente: pk `INC#<id>`, sk `META`
 - Auditoria: pk `INC#<id>`, sk `AUDIT#<iso>`
+- Cache del analisis: pk `CACHE#<scenario_id>`, sk `META` (severidad, resumen,
+  puntuacion y modelo; evita repetir la llamada al modelo en la demo)
 - Estado del recolector: pk `STATE#collector`, sk `META` (ultima marca de tiempo)
 - GSI1: gsi1pk = `INCIDENT`, gsi1sk = created_at (listado, mas nuevos primero)
 
@@ -32,7 +37,7 @@ Verificar cada tecnica en attack.mitre.org antes de usarla.
 
 ## Saneado (antes de guardar y de llamar al modelo)
 - Descartar: accessKeyId, principalId, accountId, ARN de Identity Center, sesion completa.
-- Enmascarar: ARN (`...:role/NombreRol`, sin cuenta) e IP (`79.144.x.x`).
+- Enmascarar: ARN (`...:role/NombreRol`, sin cuenta) e IP (`203.0.113.x`).
 - Al modelo solo: eventName, eventTime, region, tipo de identidad, nombre del rol, IP enmascarada, cliente y los parametros relevantes (puerto, protocolo, CIDR, bucket).
 
 ## Recolector

@@ -44,6 +44,7 @@ ERRORS: dict[int, str] = {
 MAX_INCIDENTS = 50
 
 _TABLE = None
+_LAMBDA = None
 _SCENARIOS = None
 
 
@@ -61,6 +62,14 @@ def _table():
     if _TABLE is None:
         _TABLE = boto3.resource("dynamodb").Table(os.environ["TABLE_NAME"])
     return _TABLE
+
+
+def _lambda():
+    """Cliente Lambda para lanzar el analizador (se inyecta en los tests)."""
+    global _LAMBDA
+    if _LAMBDA is None:
+        _LAMBDA = boto3.client("lambda")
+    return _LAMBDA
 
 
 def _scenarios() -> dict:
@@ -142,10 +151,24 @@ def _get_incident(incident_id: str) -> dict:
     return _response(200, _incident_view(item, audit))
 
 
+def _invoke_analyzer(incident_id: str) -> None:
+    """Lanza el analisis de forma asincrona (InvocationType=Event, hito 2).
+
+    El payload solo lleva el id: el escenario se lee del propio incidente.
+    """
+    _lambda().invoke(
+        FunctionName=os.environ["ANALYZER_FUNCTION_NAME"],
+        InvocationType="Event",
+        Payload=json.dumps({"incident_id": incident_id}).encode("utf-8"),
+    )
+
+
 def _create_demo_incident(scenario_id: str) -> dict:
     """POST /api/demo/{scenario_id}: crea un incidente NEW desde scenarios.json.
 
-    El analisis (Hito 2) se lanza aparte y queda cacheado por escenario.
+    El `event.time` es la hora actual (UTC), no la fecha fija del fichero, y el
+    analisis (Hito 2) se lanza de forma asincrona; su resultado queda cacheado
+    por escenario.
     """
     scenario = _scenarios().get(scenario_id)
     if scenario is None:
@@ -156,6 +179,7 @@ def _create_demo_incident(scenario_id: str) -> dict:
 
     incident_id = _new_id()
     created_at = _now_iso()
+    incident_event = dict(scenario["event"], time=created_at)
     item = {
         "pk": f"INC#{incident_id}",
         "sk": "META",
@@ -166,10 +190,16 @@ def _create_demo_incident(scenario_id: str) -> dict:
         "scenario": scenario_id,
         "source": "demo",
         "created_at": created_at,
-        "event": scenario["event"],
+        "event": incident_event,
     }
     _table().put_item(Item=item)
     logger.info("incidente creado: scenario=%s", scenario_id)
+    try:
+        _invoke_analyzer(incident_id)
+    except Exception:
+        # El incidente ya existe (queda NEW): se responde con el error fijo.
+        logger.exception("no se pudo lanzar el analisis: %s", incident_id)
+        raise HttpError(502)
     return _response(201, _incident_view(item, []))
 
 

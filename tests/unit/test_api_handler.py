@@ -5,6 +5,7 @@ un mock no la valida (AGENTS.md).
 """
 
 import json
+from datetime import datetime, timedelta, timezone
 
 import boto3
 import pytest
@@ -16,6 +17,7 @@ from secops_copilot.api import handler
 
 REGION = "eu-north-1"
 TABLE_NAME = "secops-incidents"
+ANALYZER_NAME = "secops-analyzer-test"
 INCIDENT_ID = "0" * 32
 CREATED_AT = "2026-12-12T10:00:00Z"
 
@@ -25,6 +27,11 @@ _SERIALIZER = TypeSerializer()
 def wire_item(item: dict) -> dict:
     """Item en formato AttributeValue: asi devuelve la respuesta el cliente de bajo nivel."""
     return {key: _SERIALIZER.serialize(value) for key, value in item.items()}
+
+
+def analyzer_payload(incident_id: str) -> bytes:
+    """Payload JSON de la invocacion asincrona del analizador."""
+    return json.dumps({"incident_id": incident_id}).encode("utf-8")
 
 
 def make_event(method: str, path: str) -> dict:
@@ -53,6 +60,19 @@ def stub(monkeypatch):
     yield stubber
     stubber.deactivate()
     # Toda respuesta preparada debe haberse consumido: si no, hubo llamadas de mas.
+    stubber.assert_no_pending_responses()
+
+
+@pytest.fixture
+def lambda_stub(monkeypatch):
+    """Cliente Lambda real con Stubber para la invocacion asincrona del analizador."""
+    client = boto3.client("lambda", region_name=REGION)
+    stubber = Stubber(client)
+    stubber.activate()
+    monkeypatch.setattr(handler, "_lambda", lambda: client)
+    monkeypatch.setenv("ANALYZER_FUNCTION_NAME", ANALYZER_NAME)
+    yield stubber
+    stubber.deactivate()
     stubber.assert_no_pending_responses()
 
 
@@ -193,7 +213,7 @@ def test_detalle_no_encontrado(stub):
 
 # --- POST /api/demo/{scenario_id} -------------------------------------------
 
-def test_demo_crea_incidente_new(stub, monkeypatch):
+def test_demo_crea_incidente_new(stub, lambda_stub, monkeypatch):
     monkeypatch.setattr(handler, "_new_id", lambda: INCIDENT_ID)
     monkeypatch.setattr(handler, "_now_iso", lambda: CREATED_AT)
 
@@ -208,10 +228,20 @@ def test_demo_crea_incidente_new(stub, monkeypatch):
         "scenario": "sg-ssh-abierto",
         "source": "demo",
         "created_at": CREATED_AT,
-        "event": scenario_event,
+        # La hora del evento es la de creacion, no la fija de scenarios.json.
+        "event": dict(scenario_event, time=CREATED_AT),
     }
     stub.add_response(
         "put_item", {}, {"TableName": TABLE_NAME, "Item": expected_item}
+    )
+    lambda_stub.add_response(
+        "invoke",
+        {},
+        {
+            "FunctionName": ANALYZER_NAME,
+            "InvocationType": "Event",
+            "Payload": analyzer_payload(INCIDENT_ID),
+        },
     )
 
     response = handler.handler(
@@ -225,20 +255,50 @@ def test_demo_crea_incidente_new(stub, monkeypatch):
     assert created["source"] == "demo"
     assert created["scenario"] == "sg-ssh-abierto"
     assert created["created_at"] == CREATED_AT
+    assert created["event"]["time"] == CREATED_AT
     assert created["event"]["params"] == {
         "group_id": "sg-00000000000000000",
         "protocol": "tcp",
         "port": 22,
         "cidr": "0.0.0.0/0",
     }
-    # Todavia no hay analisis ni decision (Hito 2 y 3).
+    # Todavia no hay analisis ni decision (el analisis llega del Hito 2).
     assert created["report"] is None
     assert created["decision"] is None
     assert created["audit"] == []
 
 
-def test_demo_crea_incidente_para_cada_escenario(stub, monkeypatch):
-    """Los 3 escenarios sinteticos crean un incidente NEW."""
+def test_demo_event_time_es_la_hora_actual_utc(stub, lambda_stub, monkeypatch):
+    """Sin parchear _now_iso: la hora del evento debe ser la real (UTC)."""
+    monkeypatch.setattr(handler, "_new_id", lambda: INCIDENT_ID)
+    stub.add_response("put_item", {})
+    lambda_stub.add_response(
+        "invoke",
+        {},
+        {
+            "FunctionName": ANALYZER_NAME,
+            "InvocationType": "Event",
+            "Payload": analyzer_payload(INCIDENT_ID),
+        },
+    )
+    antes = datetime.now(timezone.utc) - timedelta(seconds=10)
+
+    response = handler.handler(make_event("POST", "/api/demo/sg-ssh-abierto"), None)
+
+    despues = datetime.now(timezone.utc) + timedelta(seconds=10)
+    event_time = datetime.strptime(
+        body(response)["event"]["time"], "%Y-%m-%dT%H:%M:%SZ"
+    ).replace(tzinfo=timezone.utc)
+    assert antes <= event_time <= despues
+    # No es la fecha fija del fichero de escenarios.
+    fija = datetime.strptime(
+        handler._scenarios()["sg-ssh-abierto"]["event"]["time"], "%Y-%m-%dT%H:%M:%SZ"
+    ).replace(tzinfo=timezone.utc)
+    assert event_time != fija
+
+
+def test_demo_crea_incidente_para_cada_escenario(stub, lambda_stub, monkeypatch):
+    """Los 3 escenarios sinteticos crean un incidente NEW y lanzan el analisis."""
     for scenario_id in ("sg-ssh-abierto", "bucket-publico", "clave-iam-nueva"):
         monkeypatch.setattr(handler, "_new_id", lambda: INCIDENT_ID)
         monkeypatch.setattr(handler, "_now_iso", lambda: CREATED_AT)
@@ -252,10 +312,19 @@ def test_demo_crea_incidente_para_cada_escenario(stub, monkeypatch):
             "scenario": scenario_id,
             "source": "demo",
             "created_at": CREATED_AT,
-            "event": handler._scenarios()[scenario_id]["event"],
+            "event": dict(handler._scenarios()[scenario_id]["event"], time=CREATED_AT),
         }
         stub.add_response(
             "put_item", {}, {"TableName": TABLE_NAME, "Item": expected_item}
+        )
+        lambda_stub.add_response(
+            "invoke",
+            {},
+            {
+                "FunctionName": ANALYZER_NAME,
+                "InvocationType": "Event",
+                "Payload": analyzer_payload(INCIDENT_ID),
+            },
         )
 
         response = handler.handler(make_event("POST", f"/api/demo/{scenario_id}"), None)
@@ -263,6 +332,25 @@ def test_demo_crea_incidente_para_cada_escenario(stub, monkeypatch):
         assert response["statusCode"] == 201
         assert body(response)["scenario"] == scenario_id
         assert body(response)["status"] == "NEW"
+
+
+def test_demo_fallo_al_lanzar_el_analisis_devuelve_502(stub, lambda_stub, monkeypatch):
+    """El incidente queda creado (NEW) pero la invocacion fallida se traduce
+    en el error fijo 502."""
+    monkeypatch.setattr(handler, "_new_id", lambda: INCIDENT_ID)
+    monkeypatch.setattr(handler, "_now_iso", lambda: CREATED_AT)
+    stub.add_response("put_item", {})
+    lambda_stub.add_client_error(
+        "invoke",
+        service_error_code="TooManyRequestsException",
+        service_message="limite de invocaciones",
+        http_status_code=400,
+    )
+
+    response = handler.handler(make_event("POST", "/api/demo/sg-ssh-abierto"), None)
+
+    assert response["statusCode"] == 502
+    assert body(response) == {"error": "Error interno"}
 
 
 def test_demo_escenario_desconocido(stub):
