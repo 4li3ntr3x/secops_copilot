@@ -1,4 +1,4 @@
-"""Stack base de SecOps Copilot (hito 1): DynamoDB + Lambda api con Function URL.
+"""Stack de SecOps Copilot: DynamoDB, Lambda api y Lambda analyzer (hito 2).
 
 Diseno segun docs/architecture.md y docs/api-contract.md.
 """
@@ -18,12 +18,34 @@ from aws_cdk import (
 )
 from constructs import Construct
 
-# Codigo de la Lambda api (handler.py + catalog.py + scenarios.json)
-API_ASSET_DIR = str(Path(__file__).resolve().parent / "api")
+# Codigo compartido por las Lambdas: el paquete secops_copilot/ (api/,
+# analyzer/ y sanitize.py). El stack se excluye: es codigo de CDK.
+CODE_DIR = str(Path(__file__).resolve().parent)
+CODE_EXCLUDE = [
+    "secops_copilot_stack.py",
+    "**/__pycache__",
+    "**/__pycache__/**",
+    "**/*.pyc",
+    "**/*.pyo",
+]
+
+# Modelo y tarifas por millon de tokens (docs/architecture.md: coste desde
+# `usage` con PRICE_IN_PER_M y PRICE_OUT_PER_M). Tarifa estandar de Nova 2 Lite
+# publicada en aws.amazon.com/bedrock/pricing (dic-2026); se pueden sobrescribir
+# en el despliegue: cdk deploy -c model_id=... -c price_in_per_m=...
+DEFAULT_MODEL_ID = "eu.amazon.nova-2-lite-v1:0"
+DEFAULT_PRICE_IN_PER_M = "0.30"
+DEFAULT_PRICE_OUT_PER_M = "2.50"
+
+# Perfil geografico `eu.*`: ademas del perfil (region origen + cuenta) hace
+# falta permiso sobre el foundation model en cada region de destino del perfil.
+# Si se cambia MODEL_ID a otro perfil geografico/global, ampliar estas regiones.
+GEO_PREFIX = "eu."
+GEO_PROFILE_REGIONS = ("eu-north-1", "eu-west-1", "eu-west-3", "eu-central-1")
 
 
 class SecopsCopilotStack(Stack):
-    """Tabla de incidentes `secops-incidents` y Lambda `api` publica."""
+    """Tabla de incidentes `secops-incidents`, Lambda api y Lambda analyzer."""
 
     def __init__(self, scope: Construct, construct_id: str, **kwargs) -> None:
         super().__init__(scope, construct_id, **kwargs)
@@ -31,9 +53,25 @@ class SecopsCopilotStack(Stack):
         # Todo el stack (y por tanto todos sus recursos) lleva la etiqueta del proyecto.
         Tags.of(self).add("project", "secops-copilot")
 
+        model_id = self.node.try_get_context("model_id") or DEFAULT_MODEL_ID
+        price_in = str(
+            self.node.try_get_context("price_in_per_m") or DEFAULT_PRICE_IN_PER_M
+        )
+        price_out = str(
+            self.node.try_get_context("price_out_per_m") or DEFAULT_PRICE_OUT_PER_M
+        )
+        is_geo_profile = model_id.startswith(GEO_PREFIX)
+        foundation_model_id = (
+            model_id[len(GEO_PREFIX) :] if is_geo_profile else model_id
+        )
+        foundation_regions = (
+            GEO_PROFILE_REGIONS if is_geo_profile else (self.region,)
+        )
+
         # --- DynamoDB (docs/architecture.md) --------------------------------
         # Unica tabla: incidentes (pk INC#<id>/sk META), auditoria
-        # (pk INC#<id>/sk AUDIT#<iso>) y estado del recolector (STATE#collector).
+        # (pk INC#<id>/sk AUDIT#<iso>), cache de analisis (pk CACHE#<scenario>)
+        # y estado del recolector (STATE#collector).
         table = dynamodb.Table(
             self,
             "IncidentsTable",
@@ -58,6 +96,95 @@ class SecopsCopilotStack(Stack):
         )
         Tags.of(table).add("secops-lab", "true")
 
+        # --- Lambda analyzer (hito 2) ---------------------------------------
+        # Timeout explicito de 30 s (AGENTS.md): incluye la llamada a Bedrock.
+        analyzer_log_group = logs.LogGroup(
+            self,
+            "AnalyzerLogGroup",
+            retention=logs.RetentionDays.ONE_WEEK,
+            removal_policy=RemovalPolicy.DESTROY,
+        )
+        Tags.of(analyzer_log_group).add("secops-lab", "true")
+
+        analyzer_fn = _lambda.Function(
+            self,
+            "AnalyzerFunction",
+            runtime=_lambda.Runtime.PYTHON_3_12,
+            handler="analyzer.handler.handler",
+            code=_lambda.Code.from_asset(CODE_DIR, exclude=CODE_EXCLUDE),
+            timeout=Duration.seconds(30),
+            memory_size=256,
+            log_group=analyzer_log_group,
+            environment={
+                "TABLE_NAME": table.table_name,
+                "MODEL_ID": model_id,
+                "PRICE_IN_PER_M": price_in,
+                "PRICE_OUT_PER_M": price_out,
+            },
+        )
+        Tags.of(analyzer_fn).add("secops-lab", "true")
+
+        # --- IAM del analizador (minimo privilegio) -------------------------
+        # GetItem: lee el incidente y su cache por escenario.
+        analyzer_fn.add_to_role_policy(
+            iam.PolicyStatement(
+                sid="IncidentRead",
+                actions=["dynamodb:GetItem"],
+                resources=[table.table_arn],
+            )
+        )
+        # UpdateItem: guarda ANALYZED/FAILED y el informe, solo desde NEW.
+        analyzer_fn.add_to_role_policy(
+            iam.PolicyStatement(
+                sid="IncidentUpdate",
+                actions=["dynamodb:UpdateItem"],
+                resources=[table.table_arn],
+            )
+        )
+        # PutItem: cache del analisis por escenario (pk CACHE#<scenario>).
+        analyzer_fn.add_to_role_policy(
+            iam.PolicyStatement(
+                sid="AnalysisCache",
+                actions=["dynamodb:PutItem"],
+                resources=[table.table_arn],
+            )
+        )
+        # Bedrock Converse exige bedrock:InvokeModel. Para un perfil geografico
+        # hace falta permiso sobre el perfil (con la cuenta del despliegue, como
+        # pseudo-parametro de CloudFormation) y sobre el foundation model en la
+        # region de origen y las de destino.
+        if is_geo_profile:
+            analyzer_fn.add_to_role_policy(
+                iam.PolicyStatement(
+                    sid="BedrockInferenceProfile",
+                    actions=["bedrock:InvokeModel"],
+                    resources=[
+                        self.format_arn(
+                            service="bedrock",
+                            resource="inference-profile",
+                            resource_name=model_id,
+                            account=self.account,
+                        )
+                    ],
+                )
+            )
+        analyzer_fn.add_to_role_policy(
+            iam.PolicyStatement(
+                sid="BedrockFoundationModel",
+                actions=["bedrock:InvokeModel"],
+                resources=[
+                    self.format_arn(
+                        service="bedrock",
+                        region=region,
+                        account="",
+                        resource="foundation-model",
+                        resource_name=foundation_model_id,
+                    )
+                    for region in foundation_regions
+                ],
+            )
+        )
+
         # --- Lambda api ------------------------------------------------------
         api_log_group = logs.LogGroup(
             self,
@@ -72,17 +199,17 @@ class SecopsCopilotStack(Stack):
             self,
             "ApiFunction",
             runtime=_lambda.Runtime.PYTHON_3_12,
-            handler="handler.handler",
-            code=_lambda.Code.from_asset(
-                API_ASSET_DIR,
-                exclude=["__pycache__", "__pycache__/**", "*.pyc", "*.pyo"],
-            ),
+            handler="api.handler.handler",
+            code=_lambda.Code.from_asset(CODE_DIR, exclude=CODE_EXCLUDE),
             timeout=Duration.seconds(10),
             memory_size=256,
             # Concurrencia reservada 5 (coste acotado, docs/architecture.md).
             reserved_concurrent_executions=5,
             log_group=api_log_group,
-            environment={"TABLE_NAME": table.table_name},
+            environment={
+                "TABLE_NAME": table.table_name,
+                "ANALYZER_FUNCTION_NAME": analyzer_fn.function_name,
+            },
         )
         Tags.of(api_fn).add("secops-lab", "true")
 
@@ -98,7 +225,7 @@ class SecopsCopilotStack(Stack):
             ),
         )
 
-        # --- IAM (minimo privilegio) ----------------------------------------
+        # --- IAM de la api (minimo privilegio) ------------------------------
         # GetItem: detalle de un incidente (GET /api/incidents/{id}).
         # Query sobre la tabla: auditoria del incidente (sk AUDIT#<iso>).
         api_fn.add_to_role_policy(
@@ -125,6 +252,14 @@ class SecopsCopilotStack(Stack):
                 resources=[table.table_arn],
             )
         )
+        # Invocacion asincrona del analizador tras crear el incidente.
+        api_fn.add_to_role_policy(
+            iam.PolicyStatement(
+                sid="AnalyzerInvoke",
+                actions=["lambda:InvokeFunction"],
+                resources=[analyzer_fn.function_arn],
+            )
+        )
 
         CfnOutput(
             self,
@@ -137,6 +272,12 @@ class SecopsCopilotStack(Stack):
             "ApiFunctionName",
             value=api_fn.function_name,
             description="Nombre de la Lambda api",
+        )
+        CfnOutput(
+            self,
+            "AnalyzerFunctionName",
+            value=analyzer_fn.function_name,
+            description="Nombre de la Lambda analyzer",
         )
         CfnOutput(
             self,

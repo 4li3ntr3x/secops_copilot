@@ -1,4 +1,4 @@
-"""Tests del stack CDK (hito 1): tabla, Lambda api, Function URL, logs e IAM."""
+"""Tests del stack CDK: tabla, Lambdas api y analyzer, Function URL, logs e IAM."""
 
 import json
 
@@ -6,6 +6,29 @@ import aws_cdk as core
 import aws_cdk.assertions as assertions
 
 from secops_copilot.secops_copilot_stack import SecopsCopilotStack
+
+# Acciones permitidas en todo el stack, con su justificacion en el codigo.
+ALLOWED_ACTIONS = {
+    "dynamodb:GetItem",
+    "dynamodb:Query",
+    "dynamodb:PutItem",
+    "dynamodb:UpdateItem",
+    "lambda:InvokeFunction",
+    "bedrock:InvokeModel",
+}
+EXPECTED_SIDS = {
+    # Lambda api
+    "IncidentsRead",
+    "IncidentsList",
+    "IncidentsCreate",
+    "AnalyzerInvoke",
+    # Lambda analyzer
+    "IncidentRead",
+    "IncidentUpdate",
+    "AnalysisCache",
+    "BedrockInferenceProfile",
+    "BedrockFoundationModel",
+}
 
 
 def _template() -> assertions.Template:
@@ -16,6 +39,23 @@ def _template() -> assertions.Template:
         env=core.Environment(region="eu-north-1"),
     )
     return assertions.Template.from_stack(stack)
+
+
+def _handlers(template: assertions.Template) -> dict:
+    functions = template.find_resources("AWS::Lambda::Function")
+    return {
+        logical_id: resource["Properties"]["Handler"]
+        for logical_id, resource in functions.items()
+    }
+
+
+def _statements(template: assertions.Template) -> list:
+    statements = []
+    for logical_id, resource in template.find_resources("AWS::IAM::Policy").items():
+        document = resource["Properties"]["PolicyDocument"]
+        for statement in document["Statement"]:
+            statements.append((logical_id, statement))
+    return statements
 
 
 def test_tabla_incidents_con_gsi1():
@@ -54,25 +94,78 @@ def test_tabla_incidents_con_gsi1():
     )
 
 
-def test_lambda_api_configuracion():
+def test_dos_lambdas_python_312():
     template = _template()
 
-    template.resource_count_is("AWS::Lambda::Function", 1)
+    template.resource_count_is("AWS::Lambda::Function", 2)
+    assert set(_handlers(template).values()) == {
+        "api.handler.handler",
+        "analyzer.handler.handler",
+    }
+    for resource in template.find_resources("AWS::Lambda::Function").values():
+        properties = resource["Properties"]
+        assert properties["Runtime"] == "python3.12"
+        assert properties["MemorySize"] == 256
+        assert properties["Timeout"] in (10, 30)
+
+
+def test_lambda_api_configuracion():
+    template = _template()
+    analyzer_id = next(
+        logical_id
+        for logical_id, handler in _handlers(template).items()
+        if handler == "analyzer.handler.handler"
+    )
+
     template.has_resource_properties(
         "AWS::Lambda::Function",
         {
-            "Runtime": "python3.12",
-            "Handler": "handler.handler",
+            "Handler": "api.handler.handler",
             "Timeout": 10,
-            "MemorySize": 256,
+            # Concurrencia reservada 5 (coste acotado, docs/architecture.md).
             "ReservedConcurrentExecutions": 5,
             "Environment": {
                 "Variables": assertions.Match.object_like(
-                    {"TABLE_NAME": assertions.Match.any_value()}
+                    {
+                        "TABLE_NAME": assertions.Match.any_value(),
+                        # La api solo conoce el nombre del analizador.
+                        "ANALYZER_FUNCTION_NAME": assertions.Match.any_value(),
+                    }
                 )
             },
         },
     )
+    api_functions = [
+        resource
+        for resource in template.find_resources("AWS::Lambda::Function").values()
+        if resource["Properties"]["Handler"] == "api.handler.handler"
+    ]
+    environment = json.dumps(api_functions[0]["Properties"]["Environment"])
+    assert analyzer_id in environment
+
+
+def test_lambda_analyzer_configuracion():
+    template = _template()
+
+    # Timeout explicito de 30 s (AGENTS.md) y precios en variables de entorno.
+    template.has_resource_properties(
+        "AWS::Lambda::Function",
+        {
+            "Handler": "analyzer.handler.handler",
+            "Timeout": 30,
+            "Environment": {
+                "Variables": assertions.Match.object_like(
+                    {
+                        "TABLE_NAME": assertions.Match.any_value(),
+                        "MODEL_ID": "eu.amazon.nova-2-lite-v1:0",
+                        "PRICE_IN_PER_M": "0.30",
+                        "PRICE_OUT_PER_M": "2.50",
+                    }
+                )
+            },
+        },
+    )
+    template.has_output("AnalyzerFunctionName", {"Value": assertions.Match.any_value()})
 
 
 def test_function_url_publica_con_cors_abierto():
@@ -94,71 +187,48 @@ def test_function_url_publica_con_cors_abierto():
     template.has_output("ApiFunctionUrl", {"Value": assertions.Match.any_value()})
 
 
-def test_log_group_retencion_7_dias():
+def test_log_groups_con_retencion_7_dias():
     template = _template()
 
-    template.has_resource_properties(
-        "AWS::Logs::LogGroup",
-        {
-            "RetentionInDays": 7,
-            "Tags": assertions.Match.array_with(
-                [
-                    assertions.Match.object_like(
-                        {"Key": "project", "Value": "secops-copilot"}
-                    ),
-                    assertions.Match.object_like(
-                        {"Key": "secops-lab", "Value": "true"}
-                    ),
-                ]
-            ),
-        },
-    )
-    template.has_resource(
-        "AWS::Logs::LogGroup",
-        {"DeletionPolicy": "Delete", "UpdateReplacePolicy": "Delete"},
-    )
+    template.resource_count_is("AWS::Logs::LogGroup", 2)
+    for resource in template.find_resources("AWS::Logs::LogGroup").values():
+        properties = resource["Properties"]
+        assert properties["RetentionInDays"] == 7
+        tags = properties["Tags"]
+        assert {"Key": "project", "Value": "secops-copilot"} in tags
+        assert {"Key": "secops-lab", "Value": "true"} in tags
+        # Laboratorio: los logs se eliminan con el stack.
+        assert resource["DeletionPolicy"] == "Delete"
+        assert resource["UpdateReplacePolicy"] == "Delete"
 
 
 def test_etiquetas_del_stack():
     template = _template()
 
     for resource_type in ("AWS::DynamoDB::Table", "AWS::Lambda::Function"):
-        template.has_resource_properties(
-            resource_type,
-            {
-                "Tags": assertions.Match.array_with(
-                    [
-                        assertions.Match.object_like(
-                            {"Key": "project", "Value": "secops-copilot"}
-                        ),
-                        assertions.Match.object_like(
-                            {"Key": "secops-lab", "Value": "true"}
-                        ),
-                    ]
-                )
-            },
-        )
+        resources = template.find_resources(resource_type)
+        assert resources, resource_type
+        for resource in resources.values():
+            tags = resource["Properties"]["Tags"]
+            assert {"Key": "project", "Value": "secops-copilot"} in tags
+            assert {"Key": "secops-lab", "Value": "true"} in tags
 
 
 def test_iam_minimo_privilegio():
-    """Sin '*' en acciones y recursos acotados a la tabla de incidentes."""
+    """Sin '*' en acciones y con cada recurso acotado a lo que justifica."""
     template = _template()
-    allowed_actions = {"dynamodb:GetItem", "dynamodb:Query", "dynamodb:PutItem"}
     table_logical_ids = set(template.find_resources("AWS::DynamoDB::Table"))
     assert table_logical_ids
+    analyzer_id = next(
+        logical_id
+        for logical_id, handler in _handlers(template).items()
+        if handler == "analyzer.handler.handler"
+    )
 
-    policies = template.find_resources("AWS::IAM::Policy")
-    assert policies, "se esperaba al menos una politica IAM inline"
-
-    statements = []
-    for logical_id, resource in policies.items():
-        document = resource["Properties"]["PolicyDocument"]
-        for statement in document["Statement"]:
-            statements.append((logical_id, statement))
-
+    statements = _statements(template)
+    assert statements, "se esperaba al menos una politica IAM inline"
     by_sid = {statement["Sid"]: statement for _, statement in statements}
-    # GetItem + Query (tabla), Query (GSI1) y PutItem: nada mas.
-    assert set(by_sid) == {"IncidentsRead", "IncidentsList", "IncidentsCreate"}
+    assert set(by_sid) == EXPECTED_SIDS
 
     for logical_id, statement in statements:
         sid = statement["Sid"]
@@ -166,19 +236,58 @@ def test_iam_minimo_privilegio():
         if isinstance(actions, str):
             actions = [actions]
         assert "*" not in actions, f"{sid}: accion con comodin"
-        assert set(actions) <= allowed_actions, (
+        assert set(actions) <= ALLOWED_ACTIONS, (
             f"{sid}: acciones fuera de lo justificado: {actions}"
         )
 
         resources = statement["Resource"]
         if isinstance(resources, (str, dict)):
             resources = [resources]
-        for arn in resources:
-            dumped = json.dumps(arn)
-            assert any(table_id in dumped for table_id in table_logical_ids), (
-                f"{sid}: recurso acotado a la tabla de incidentes, no a {arn}"
-            )
+        dumped = [json.dumps(resource) for resource in resources]
+        joined = "".join(dumped)
+
+        if sid.startswith("Bedrock"):
+            # Recurso de Bedrock: perfil de inferencia o foundation model.
+            assert "bedrock" in joined, f"{sid}: recurso de Bedrock acotado al modelo"
+            assert any(
+                marker in joined
+                for marker in ("foundation-model", "inference-profile")
+            ), f"{sid}: debe apuntar al modelo o a su perfil"
+            assert table_logical_ids.isdisjoint(set(dumped)), sid
+        elif sid == "AnalyzerInvoke":
+            # Solo la Lambda analyzer de este stack: ARN via GetAtt, sin comodines.
+            assert analyzer_id in joined, f"{sid}: recurso acotado al analizador"
+            assert "Fn::GetAtt" in joined, f"{sid}: debe referenciar la funcion"
+            assert "*" not in joined, f"{sid}: recurso con comodin"
+        else:
+            # Todo lo demas son operaciones sobre la tabla de incidentes.
+            for item in dumped:
+                assert any(
+                    table_id in item for table_id in table_logical_ids
+                ), f"{sid}: recurso acotado a la tabla, no a {item}"
             if sid == "IncidentsList":
-                assert "/index/GSI1" in dumped, f"{sid}: debe apuntar al GSI1"
-            else:
-                assert "/index/" not in dumped, f"{sid}: no debe tocar el GSI1"
+                assert "/index/GSI1" in joined, f"{sid}: debe apuntar al GSI1"
+            elif sid.startswith("Incidents") or sid in {
+                "IncidentRead",
+                "IncidentUpdate",
+                "AnalysisCache",
+            }:
+                assert "/index/" not in joined, f"{sid}: no debe tocar el GSI1"
+
+
+def test_iam_bedrock_sin_ids_de_cuenta_en_el_codigo():
+    """La cuenta del perfil de inferencia es un pseudo-parametro de CFN."""
+    template = _template()
+    by_sid = {statement["Sid"]: statement for _, statement in _statements(template)}
+
+    profile = json.dumps(by_sid["BedrockInferenceProfile"]["Resource"])
+    assert "AWS::AccountId" in profile
+    assert "inference-profile" in profile
+    assert "eu.amazon.nova-2-lite-v1:0" in profile
+
+    foundation = json.dumps(by_sid["BedrockFoundationModel"]["Resource"])
+    # Foundation model en la region de origen y las de destino del perfil eu.*.
+    for region in ("eu-north-1", "eu-west-1", "eu-west-3", "eu-central-1"):
+        assert region in foundation
+    assert "foundation-model" in foundation
+    assert "amazon.nova-2-lite-v1:0" in foundation
