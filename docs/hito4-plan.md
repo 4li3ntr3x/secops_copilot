@@ -148,12 +148,6 @@ Adaptaciones existentes: `test_lambdas_python_312`,
 
 ## Riesgos conocidos
 
-- **`cdk diff` pendiente**: habrá bucket + bucket policy, OAC, distribution,
-  ResponseHeadersPolicy, BucketDeployment (con 2 Lambdas helpers de CDK,
-  runtime `nodejs24.x`/`python3.13`, timeout 900 y 128 MB: no siguen la regla
-  python3.12/256 MB porque son recursos de CDK, y el test los distingue),
-  log group del despliegue, salida `WebsiteUrl` y cambios de etiquetas
-  (ahora `secops-lab=true` a nivel de stack, también en helpers).
 - **CSP atada a la Function URL concreta**: si se borra y recrea la Lambda
   `api`, cambia la URL y hay que redesplegar para regenerar `config.json` y
   la CSP (mismo token en ambos).
@@ -169,16 +163,14 @@ Adaptaciones existentes: `test_lambdas_python_312`,
   quedaría sin etiqueta; `test_etiquetas_del_stack` lo detectaría.
 - **`AWS::Lambda::Url` no admite etiquetas** en CloudFormation: es el único
   recurso sin `project`/`secops-lab` (el test no lo incluye a propósito).
-- **Sin prueba de navegador todavía**: CORS real desde el navegador, efectiva
-  de la CSP y comportamiento del modo admin están sin verificar en vivo.
 - **Sin validación de sintaxis JS** en la CI: el lint es de textos; un error
   de sintaxis solo se vería al abrir la página.
 
 ## Qué NO se hizo
 
 - `cdk diff`, `cdk deploy`, `cdk destroy`, `git push` ni ningún comando de
-  escritura en AWS (prohibido para el agente; los ejecuta el usuario).
-- Prueba en navegador (pendiente tras el deploy).
+  escritura en AWS (prohibido para el agente; los ejecuta el usuario; en el
+  hito 4 el usuario ya ejecutó diff y deploy — ver "Estado actual").
 - Hito 5 (colector de CloudTrail), README final y video (ver "Siguientes
   pasos").
 - Login/autenticación real, rate limiting, dominio propio con certificado
@@ -190,19 +182,27 @@ Adaptaciones existentes: `test_lambdas_python_312`,
 
 ## Estado actual
 
-- **Hecho y commiteado** (árbol limpio salvo config local de Claude Code):
+- **Hecho y commiteado** (árbol limpio):
   - código: `web/` (3 ficheros) y el stack con bucket, OAC, cabeceras,
     despliegue y salida `WebsiteUrl`;
   - tests: **90 passed** en la última ejecución real
     (`.venv/bin/python -m pytest -q` → `90 passed in 180.52s`);
   - `cdk synth` → `exit=0`, plantilla de ~33 KB en
     `cdk.out/SecopsCopilotStack.template.json`;
-  - docs: README, architecture, api-contract.
+  - docs: README, architecture, api-contract y este traspaso.
   - Commits del hito 4: `56ac0c0` (web + tests de web), `d39771c` (stack +
-    tests del stack), `5c60f75` (docs).
-- **Pendiente (lo hace el usuario)**: `cdk diff` y su revisión, `cdk deploy`,
-  y prueba en navegador (crear incidente con cada escenario, detalle,
-  decisión simulada, modo admin con el token y recurso concreto).
+    tests del stack), `5c60f75` (docs), `757a609` (este traspaso).
+- **Desplegado y verificado en vivo** (diff, deploy y navegador los ejecuta el
+  usuario, no el agente):
+  - `cdk diff` revisado y `cdk deploy` completado;
+  - prueba manual en el navegador en **modo público** (creación de incidentes
+    con los escenarios, detalle y decisión simulada) y en **modo admin** con
+    **aprobación real sobre un security group de laboratorio etiquetado
+    `secops-lab=true`**: todo funciona;
+  - el repositorio tiene el tag **`demo-funcional`** (apunta al commit
+    `5aacf2e`, el estado desplegado de la demo).
+- **Pendiente**: ninguno del hito 4. Lo que sigue está en "Siguientes
+  pasos" (Hito 5, README final y video).
 
 ## Cómo verificar cada cosa (comandos de solo lectura)
 
