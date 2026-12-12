@@ -11,8 +11,9 @@ Flujo (docs/architecture.md, "Recolector"):
 3. Ignora los eventos hechos por los roles de este stack.
 4. De cada evento solo se extraen hechos acotados (id del security group,
    protocolo, puerto, CIDR, nombre del bucket, si es publico, usuario IAM...):
-   nunca el documento de politica ni la ACL completos. Despues se aplica
-   `sanitize.py`.
+   nunca el documento de politica ni la ACL completos. Del actor: IP siempre
+   "oculta", cliente reducido a su familia (aws-cli, console, sdk...) y solo el
+   nombre del rol del sessionIssuer. Despues se aplica `sanitize.py`.
 5. Crea el incidente NEW con escritura condicional (id derivado del EventId:
    deduplicacion) y lanza el analizador de forma asincrona. Maximo 10
    incidentes nuevos por ejecucion.
@@ -81,15 +82,19 @@ MAX_EVENT_BYTES = 256 * 1024
 MAX_POLICY_CHARS = 20_000
 MAX_ITEMS = 20
 MAX_WALK_DEPTH = 6
-CLIENT_MAX = 128
+
+# Datos del actor en incidentes de CloudTrail (se ven en la API publica): la IP
+# nunca se guarda, el cliente se reduce a su familia y el actor es solo el
+# nombre del rol (sessionIssuer), nunca la sesion ni un usuario.
+SOURCE_IP_HIDDEN = "oculta"
+CLIENT_FAMILIES = ("aws-cli", "console", "sdk", "cloudformation", "terraform",
+                   "servicio-aws", "otro")
 
 _NAME_RE = re.compile(r"[\w+=,.@-]{1,64}")
 _EVENT_ID_RE = re.compile(r"[0-9A-Za-z-]{1,64}")
 _ACTION_RE = re.compile(r"s3:[A-Za-z*]{1,40}")
-_IPV4_RE = re.compile(r"\d{1,3}(\.\d{1,3}){3}")
 _SERVICE_RE = re.compile(r"[a-z0-9.-]{1,64}\.amazonaws\.com")
 _ASSUMED_ROLE_RE = re.compile(r":assumed-role/([^/]+)/")
-_CONTROL_RE = re.compile(r"[\x00-\x1f\x7f]")
 
 ACTOR_TYPES = {
     "AssumedRole": "assumed-role",
@@ -392,7 +397,20 @@ EXTRACTORS: dict[str, Callable[[dict, dict], dict | None]] = {
 }
 
 
+def _issuer_role(detail: dict) -> str | None:
+    """Nombre del rol del sessionIssuer de un rol asumido; nada mas."""
+    identity = detail.get("userIdentity") or {}
+    if not isinstance(identity, dict) or identity.get("type") != "AssumedRole":
+        return None
+    issuer = (identity.get("sessionContext") or {}).get("sessionIssuer") or {}
+    name = issuer.get("userName") if isinstance(issuer, dict) else None
+    if isinstance(name, str) and _NAME_RE.fullmatch(name):
+        return name
+    return None
+
+
 def _role_name(detail: dict) -> str | None:
+    """Rol que hizo la llamada, para ignorar los del stack (no se guarda)."""
     identity = detail.get("userIdentity") or {}
     if not isinstance(identity, dict) or identity.get("type") != "AssumedRole":
         return None
@@ -410,38 +428,46 @@ def _ignored_roles() -> frozenset[str]:
 
 
 def _actor(detail: dict) -> tuple[str, str | None]:
+    """Tipo de identidad y, solo para un rol asumido, el nombre del rol del
+    sessionIssuer. Nunca el nombre de sesion (suele ser el de la persona) ni
+    el de un usuario IAM."""
     identity = detail.get("userIdentity") or {}
     identity_type = identity.get("type") if isinstance(identity, dict) else None
-    actor_type = ACTOR_TYPES.get(identity_type, "otro")
-    if identity_type == "AssumedRole":
-        name = _role_name(detail)
-    elif identity_type == "IAMUser":
-        name = identity.get("userName")
-    elif identity_type == "Root":
-        name = "root"
-    else:
-        name = None
-    if not isinstance(name, str) or not _NAME_RE.fullmatch(name):
-        name = None
-    return actor_type, name
+    return ACTOR_TYPES.get(identity_type, "otro"), _issuer_role(detail)
 
 
 def _source_ip(detail: dict) -> str:
-    value = detail.get("sourceIPAddress")
-    if isinstance(value, str):
-        if _IPV4_RE.fullmatch(value):
-            return sanitize.mask_ip(value)
-        if _SERVICE_RE.fullmatch(value):
-            return value
-    # IPv6 u otro formato: no se conserva.
-    return "oculta"
+    """La IP de origen no se guarda: ni siquiera enmascarada (los primeros
+    octetos ya identifican a la persona o a su red)."""
+    return SOURCE_IP_HIDDEN
+
+
+def client_family(user_agent: Any) -> str:
+    """Familia del cliente, sin version, sistema operativo ni lenguaje."""
+    if not isinstance(user_agent, str):
+        return "otro"
+    agent = user_agent.strip().lower()[:2048]
+    if agent.startswith("aws-cli/"):
+        return "aws-cli"
+    if agent.startswith("cloudformation.amazonaws.com") or "aws-cdk" in agent:
+        return "cloudformation"
+    if agent.startswith("terraform/") or "hashicorp/terraform" in agent:
+        return "terraform"
+    if (
+        agent.startswith(("console.", "signin.", "mozilla/"))
+        or agent == "aws internal"
+        or "console.amazonaws.com" in agent
+    ):
+        return "console"
+    if any(marker in agent for marker in ("boto3/", "botocore/", "aws-sdk-", "aws-sdk/")):
+        return "sdk"
+    if _SERVICE_RE.fullmatch(agent):
+        return "servicio-aws"
+    return "otro"
 
 
 def _client(detail: dict) -> str:
-    value = detail.get("userAgent")
-    if not isinstance(value, str):
-        return ""
-    return _CONTROL_RE.sub(" ", value)[:CLIENT_MAX]
+    return client_family(detail.get("userAgent"))
 
 
 def incident_event(raw: dict, ignored_roles: frozenset[str]) -> tuple[str, dict] | None:
