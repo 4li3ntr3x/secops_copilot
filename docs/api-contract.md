@@ -114,3 +114,8 @@ Si el analisis falla, `status` es `FAILED` y el informe es
 `{"error": "No se pudo completar el analisis"}`: un mensaje generico, el detalle
 solo va a los logs. En un analisis cacheado por escenario, `usage` es cero
 (hubo una unica llamada al modelo).
+
+Los incidentes del recolector (hito 5) llevan `source: "cloudtrail"`,
+`event.time` con la hora del evento de CloudTrail y en `event.params` solo los
+hechos acotados de `docs/architecture.md` ("Recolector"). No usan la cache por
+escenario: su `usage` refleja siempre una llamada al modelo.

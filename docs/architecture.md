@@ -27,7 +27,8 @@ genera auditoria. Si la remediacion real falla, el incidente sigue ANALYZED
 - Incidente: pk `INC#<id>`, sk `META`
 - Auditoria: pk `INC#<id>`, sk `AUDIT#<iso>`
 - Cache del analisis: pk `CACHE#<scenario_id>`, sk `META` (severidad, resumen,
-  puntuacion y modelo; evita repetir la llamada al modelo en la demo)
+  puntuacion y modelo; evita repetir la llamada al modelo en la demo; solo
+  para incidentes con `source: "demo"`)
 - Estado del recolector: pk `STATE#collector`, sk `META` (ultima marca de tiempo)
 - GSI1: gsi1pk = `INCIDENT`, gsi1sk = created_at (listado, mas nuevos primero)
 
@@ -72,11 +73,48 @@ Verificar cada tecnica en attack.mitre.org antes de usarla.
 - En el prompt, el resumen no debe usar palabras de severidad (critico, alto,
   medio, bajo): la severidad va unicamente en su campo.
 
-## Recolector
-- Consulta LookupEvents por cada nombre de evento (una llamada por nombre; limite de 2 peticiones por segundo).
-- Marca de tiempo inicial al desplegar, para no recoger eventos antiguos.
-- Deduplica por EventId con escritura condicional en DynamoDB.
-- Filtra: solo puerto 22 con 0.0.0.0/0 para el security group.
+## Recolector (hito 5)
+- Lambda `collector` (Python 3.12, 256 MB, timeout 60 s, concurrencia
+  reservada 1, log group de 7 dias con DESTROY) programada con una regla de
+  EventBridge `rate(1 minute)` sin reintentos.
+- Consulta LookupEvents por cada nombre de evento del catalogo (una llamada por
+  nombre; IAM `CreateAccessKey` en us-east-1, el resto en la region del stack),
+  con las peticiones espaciadas 0,5 s (limite de 2 por segundo) y paginacion
+  acotada (50 por pagina, 4 paginas).
+- Ventana: `StartTime = marca - 5 min` (solape, porque CloudTrail tarda en
+  publicar) hasta la hora de inicio; la deduplicacion evita duplicados.
+- Marca de tiempo inicial: en el primer arranque tras desplegar no existe
+  `STATE#collector`; se guarda la hora actual (escritura condicional) y no se
+  recoge nada, para no traer eventos antiguos.
+- Deduplica por EventId: el id del incidente es `sha256("cloudtrail:" +
+  EventId)` (32 hex) y se escribe con `attribute_not_exists(pk)`; un
+  duplicado no crea incidente ni lanza el analisis.
+- Maximo 10 incidentes nuevos por ejecucion: se procesan del mas antiguo al mas
+  nuevo y, si se alcanza el tope, la marca queda en el primer evento pendiente
+  (nunca retrocede). Si una consulta o escritura falla, la marca no avanza.
+- Ignora los eventos con error (`errorCode`) y los hechos por los roles de
+  este stack (api, analyzer y collector; variable `IGNORED_ROLE_NAMES`,
+  comparada con `sessionIssuer.userName`): la remediacion real no genera
+  incidentes.
+- Solo hechos acotados, nunca el documento de politica ni la ACL completos:
+  - security group: `group_id`, `protocol`, `port`, `cidr`, y solo para una
+    regla `tcp` 22-22 con `0.0.0.0/0` (la que revoca la remediacion);
+  - `PutBucketPolicy`: `bucket`, `effect`, `principal` (`*`) y una accion con
+    forma `s3:Accion`, solo si hay una sentencia Allow con principal publico;
+  - `PutBucketAcl`: `bucket` y `principal: AllUsers`, solo si la ACL es
+    publica (predefinida o concesion a AllUsers/AuthenticatedUsers);
+  - `DeletePublicAccessBlock`: `bucket`;
+  - `CreateAccessKey`: `user_name` y `status` (nunca el id de la clave).
+  Los parametros se validan con las mismas expresiones regulares que la
+  remediacion real; el cliente se recorta a 128 caracteres sin caracteres de
+  control y una IPv6 se guarda como `oculta`. Despues se aplica `sanitize.py`.
+- Incidente `source: "cloudtrail"`, `event.time` = hora del evento, y analisis
+  asincrono como en la API. Estos incidentes no usan la cache por escenario:
+  la cache es solo para `source: "demo"`.
+- IAM: `cloudtrail:LookupEvents` con recurso `*` (no admite permisos a nivel
+  de recurso), `dynamodb:GetItem` y `dynamodb:PutItem` sobre la tabla y
+  `lambda:InvokeFunction` solo sobre el analizador. El permiso de invocacion
+  del colector solo admite a EventBridge desde su regla (`SourceArn`).
 
 ## Web estatica (hito 4)
 - `web/` con `index.html`, `style.css` y `app.js`: pagina unica en espanol,

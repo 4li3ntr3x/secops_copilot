@@ -4,7 +4,17 @@ Copiloto de seguridad para AWS: detecta cambios de riesgo, los explica, propone 
 correccion y espera la decision de una persona. El diseno esta en `docs/`
 (arquitectura, contrato de la API y prompts por hito).
 
-## Estado: hito 4 (web estatica)
+## Estado: hito 5 (recolector de CloudTrail)
+
+- **Lambda `collector`** (Python 3.12, 256 MB, timeout 60 s, concurrencia
+  reservada 1) programada cada minuto con EventBridge: `LookupEvents` por cada
+  evento del catalogo (IAM en us-east-1) desde la ultima marca menos 5 minutos,
+  como maximo 2 peticiones por segundo. Ignora los eventos de los roles del
+  propio stack, extrae solo hechos acotados (nunca politicas ni ACL
+  completas), sanea, deduplica por EventId con escritura condicional y crea
+  como maximo 10 incidentes nuevos (`source: "cloudtrail"`) por ejecucion,
+  que se analizan siempre con el modelo (sin cache). En el primer arranque
+  solo guarda la marca inicial. Detalle en `docs/architecture.md`.
 
 - **Web** `web/` (HTML + CSS + JS sin framework ni build, en espanol):
   botones de los 3 escenarios con recurso concreto opcional (modo admin),
@@ -50,8 +60,9 @@ correccion y espera la decision de una persona. El diseno esta en `docs/`
   condicion `aws:ResourceTag/secops-lab=true` (excepciones documentadas en
   `docs/architecture.md`). Sin token valido o sin etiqueta → 403 generico y
   auditoria `DENIED`.
-- **Cache por escenario** en DynamoDB (`CACHE#<scenario_id>`): el analisis se
-  reutiliza, sin llamada al modelo y con coste cero.
+- **Cache por escenario** en DynamoDB (`CACHE#<scenario_id>`), solo para los
+  incidentes de demo: el analisis se reutiliza, sin llamada al modelo y con
+  coste cero.
 - **Saneado** `secops_copilot/sanitize.py` (docs/architecture.md): allowlist de
   campos y parametros, descarta `accessKeyId`/`principalId`/`accountId`/ARN de
   Identity Center/sesion, y enmascara IPs (`203.0.113.x`) y ARNs
@@ -77,7 +88,8 @@ cdk deploy       # solo con OK previo, segun AGENTS.md
 La region `eu-north-1` esta fijada en `app.py`. Ningun comando de despliegue se
 ejecuta sin OK explicito. Tras el despliegue, la salida `WebsiteUrl` es la
 direccion de la web (CloudFront), que lee su `config.json` generado por el
-propio stack.
+propio stack. El recolector empieza a funcionar en su primera ejecucion tras
+el despliegue (un minuto despues): ese primer arranque solo guarda la marca.
 
 Para el modo real de decision, el administrador crea (y nunca este stack) el
 parametro SecureString que la API solo lee:
