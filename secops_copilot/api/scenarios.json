@@ -7,7 +7,7 @@
       "region": "eu-north-1",
       "actor_type": "assumed-role",
       "actor_name": "RoleSecopsLabDemo",
-      "source_ip_masked": "79.144.x.x",
+      "source_ip_masked": "203.0.113.x",
       "client": "aws-cli/2.15.0 Python/3.12 Linux/5.10",
       "params": {
         "group_id": "sg-00000000000000000",
@@ -25,7 +25,7 @@
       "region": "eu-north-1",
       "actor_type": "assumed-role",
       "actor_name": "RoleSecopsLabDemo",
-      "source_ip_masked": "79.144.x.x",
+      "source_ip_masked": "203.0.113.x",
       "client": "aws-cli/2.15.0 Python/3.12 Linux/5.10",
       "params": {
         "bucket": "demo-bucket-secops-lab",
@@ -43,7 +43,7 @@
       "region": "us-east-1",
       "actor_type": "assumed-role",
       "actor_name": "RoleSecopsLabDemo",
-      "source_ip_masked": "79.144.x.x",
+      "source_ip_masked": "203.0.113.x",
       "client": "aws-cli/2.15.0 Python/3.12 Linux/5.10",
       "params": {
         "user_name": "lab-user-demo",

@@ -63,8 +63,10 @@ def test_escenarios_sinteticos_sin_datos_reales():
         event = scenario["event"]
         serialized = json.dumps(event)
 
-        # IP enmascarada al estilo de docs/architecture.md (79.144.x.x).
-        assert re.fullmatch(r"\d{1,3}\.\d{1,3}\.x\.x", event["source_ip_masked"])
+        # IP enmascarada al estilo de docs/architecture.md (203.0.113.x,
+        # rango de documentacion TEST-NET-1): tres octetos y la ultima parte
+        # sustituida por `x`.
+        assert re.fullmatch(r"\d{1,3}(\.\d{1,3}){2}\.x", event["source_ip_masked"])
         assert "arn:" not in serialized
         assert not re.search(r"\b\d{12}\b", serialized)  # IDs de cuenta
         access_key = str(event["params"].get("access_key_id", "sin-clave"))
