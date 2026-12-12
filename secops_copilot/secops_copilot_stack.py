@@ -39,9 +39,17 @@ DEFAULT_PRICE_OUT_PER_M = "2.50"
 
 # Perfil geografico `eu.*`: ademas del perfil (region origen + cuenta) hace
 # falta permiso sobre el foundation model en cada region de destino del perfil.
+# Regioneras exactas que enruta el perfil eu.amazon.nova-2-lite-v1:0 (6).
 # Si se cambia MODEL_ID a otro perfil geografico/global, ampliar estas regiones.
 GEO_PREFIX = "eu."
-GEO_PROFILE_REGIONS = ("eu-north-1", "eu-west-1", "eu-west-3", "eu-central-1")
+GEO_PROFILE_REGIONS = (
+    "eu-north-1",
+    "eu-west-3",
+    "eu-south-1",
+    "eu-south-2",
+    "eu-west-1",
+    "eu-central-1",
+)
 
 
 class SecopsCopilotStack(Stack):

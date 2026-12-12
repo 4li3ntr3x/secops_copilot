@@ -286,8 +286,27 @@ def test_iam_bedrock_sin_ids_de_cuenta_en_el_codigo():
     assert "eu.amazon.nova-2-lite-v1:0" in profile
 
     foundation = json.dumps(by_sid["BedrockFoundationModel"]["Resource"])
-    # Foundation model en la region de origen y las de destino del perfil eu.*.
-    for region in ("eu-north-1", "eu-west-1", "eu-west-3", "eu-central-1"):
+    # Las 6 regiones exactas que enruta el perfil eu.*, sin comodines:
+    # una ARN foundation-model por region (el particion es el pseudo-parametro
+    # AWS::Partition, por eso la ARN sale como Fn::Join).
+    regions = (
+        "eu-north-1",
+        "eu-west-3",
+        "eu-south-1",
+        "eu-south-2",
+        "eu-west-1",
+        "eu-central-1",
+    )
+    resources = by_sid["BedrockFoundationModel"]["Resource"]
+    assert len(resources) == len(regions)
+    dumped = [json.dumps(resource) for resource in resources]
+    for region in regions:
+        expected = f":bedrock:{region}::foundation-model/amazon.nova-2-lite-v1:0"
+        assert any(expected in item for item in dumped), expected
         assert region in foundation
     assert "foundation-model" in foundation
     assert "amazon.nova-2-lite-v1:0" in foundation
+    # Sin comodines: cada ARN apunta al modelo concreto de su region.
+    for item in dumped:
+        assert item.count("foundation-model/amazon.nova-2-lite-v1:0") == 1
+        assert '"*"' not in item
