@@ -25,6 +25,27 @@ const PARAMETRO_RECURSO = {
   "bucket-publico": "bucket",
 };
 
+// Etiqueta del origen del incidente. El texto y la clase CSS salen de este
+// mapa fijo, nunca del valor que manda la API (que no es de confianza).
+const ORIGENES = {
+  cloudtrail: { texto: "CloudTrail", clase: "origen origen-cloudtrail" },
+  demo: { texto: "Demo", clase: "origen origen-demo" },
+};
+const ORIGEN_DESCONOCIDO = { texto: "Desconocido", clase: "origen origen-otro" };
+
+function origenDe(source) {
+  return Object.prototype.hasOwnProperty.call(ORIGENES, source)
+    ? ORIGENES[source]
+    : ORIGEN_DESCONOCIDO;
+}
+
+function etiquetaOrigen(source) {
+  const origen = origenDe(source);
+  const etiqueta = nodo("span", origen.clase, origen.texto);
+  etiqueta.title = "Origen: " + origen.texto;
+  return etiqueta;
+}
+
 function $(id) {
   return document.getElementById(id);
 }
@@ -140,6 +161,7 @@ async function cargarLista() {
     boton.type = "button";
     boton.appendChild(nodo("span", "clave", String(incidente.id)));
     boton.appendChild(nodo("span", "estado", String(incidente.status)));
+    boton.appendChild(etiquetaOrigen(incidente.source));
     boton.appendChild(nodo("span", "escenario", String(incidente.scenario)));
     const reporte = incidente.report || {};
     if (reporte.severity) {
@@ -254,11 +276,15 @@ function renderDetalle(incidente) {
   contenedor.appendChild(nodo("h3", null, "Incidente " + String(incidente.id)));
   agregarCampo(contenedor, "Estado", String(incidente.status));
   agregarCampo(contenedor, "Escenario", String(incidente.scenario));
-  agregarCampo(contenedor, "Origen", String(incidente.source));
+  const filaOrigen = nodo("div", "campo");
+  filaOrigen.appendChild(nodo("span", "etiqueta", "Origen"));
+  filaOrigen.appendChild(etiquetaOrigen(incidente.source));
+  contenedor.appendChild(filaOrigen);
   agregarCampo(contenedor, "Creado", String(incidente.created_at));
 
   const evento = incidente.event || {};
   agregarCampo(contenedor, "Evento", String(evento.name || ""));
+  agregarCampo(contenedor, "Hora del evento", String(evento.time || "Desconocida"));
   agregarCampo(contenedor, "Actor", String(evento.actor_name || ""));
   agregarCampo(contenedor, "IP (enmascarada)", String(evento.source_ip_masked || ""));
 

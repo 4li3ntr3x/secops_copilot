@@ -174,6 +174,34 @@ input:disabled {
   font-size: 0.85rem;
 }
 
+/* Origen del incidente: etiquetas rellenas (distintas de las de severidad,
+   que solo llevan borde) con contraste de texto de al menos 4.5:1. */
+.origen {
+  padding: 0.05rem 0.55rem;
+  border-radius: 4px;
+  font-size: 0.8rem;
+  font-weight: 600;
+  border: 1px solid transparent;
+}
+
+.origen-cloudtrail {
+  color: #0b1a2b;
+  background: #7cc4ff;
+  border-color: #7cc4ff;
+}
+
+.origen-demo {
+  color: #1b1033;
+  background: #c9b6ff;
+  border-color: #c9b6ff;
+}
+
+.origen-otro {
+  color: #0f1420;
+  background: #9aa7c0;
+  border-color: #9aa7c0;
+}
+
 .severidad {
   padding: 0.05rem 0.5rem;
   border-radius: 999px;
