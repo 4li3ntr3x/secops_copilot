@@ -8,14 +8,19 @@ from pathlib import Path
 from aws_cdk import (
     Aws,
     CfnOutput,
+    CfnResource,
     Duration,
     RemovalPolicy,
     Stack,
     Tags,
+    aws_cloudfront as cloudfront,
+    aws_cloudfront_origins as origins,
     aws_dynamodb as dynamodb,
     aws_iam as iam,
     aws_lambda as _lambda,
     aws_logs as logs,
+    aws_s3 as s3,
+    aws_s3_deployment as s3_deployment,
 )
 from constructs import Construct
 
@@ -29,6 +34,10 @@ CODE_EXCLUDE = [
     "**/*.pyc",
     "**/*.pyo",
 ]
+
+# Web estatica del hito 4 (HTML + CSS + JS, sin framework ni build). La URL de
+# la API no esta aqui: el stack genera config.json junto a la web.
+WEB_DIR = str(Path(__file__).resolve().parent.parent / "web")
 
 # Modelo y tarifas por millon de tokens (docs/architecture.md: coste desde
 # `usage` con PRICE_IN_PER_M y PRICE_OUT_PER_M). Tarifa estandar de Nova 2 Lite
@@ -56,6 +65,13 @@ GEO_PROFILE_REGIONS = (
 # administrador fuera del stack: este codigo solo lo lee, nunca lo escribe.
 ADMIN_TOKEN_PARAM = "/secops-copilot/admin-token"
 
+# Etiquetas de todo el recurso de laboratorio, en formato de CloudFormation
+# (para los recursos crudos de CDK que no llevan TagManager).
+STACK_TAGS = [
+    {"Key": "project", "Value": "secops-copilot"},
+    {"Key": "secops-lab", "Value": "true"},
+]
+
 
 class SecopsCopilotStack(Stack):
     """Tabla de incidentes `secops-incidents`, Lambda api y Lambda analyzer."""
@@ -63,8 +79,12 @@ class SecopsCopilotStack(Stack):
     def __init__(self, scope: Construct, construct_id: str, **kwargs) -> None:
         super().__init__(scope, construct_id, **kwargs)
 
-        # Todo el stack (y por tanto todos sus recursos) lleva la etiqueta del proyecto.
+        # Todo el stack (y por tanto todos sus recursos) lleva las etiquetas del
+        # proyecto y del laboratorio. Se aplican a nivel de stack para que
+        # alcancen tambien a los recursos que genera CDK (BucketDeployment,
+        # auto-delete del bucket de la web).
         Tags.of(self).add("project", "secops-copilot")
+        Tags.of(self).add("secops-lab", "true")
 
         model_id = self.node.try_get_context("model_id") or DEFAULT_MODEL_ID
         price_in = str(
@@ -107,7 +127,6 @@ class SecopsCopilotStack(Stack):
             ),
             projection_type=dynamodb.ProjectionType.ALL,
         )
-        Tags.of(table).add("secops-lab", "true")
 
         # --- Lambda analyzer (hito 2) ---------------------------------------
         # Timeout explicito de 30 s (AGENTS.md): incluye la llamada a Bedrock.
@@ -117,7 +136,6 @@ class SecopsCopilotStack(Stack):
             retention=logs.RetentionDays.ONE_WEEK,
             removal_policy=RemovalPolicy.DESTROY,
         )
-        Tags.of(analyzer_log_group).add("secops-lab", "true")
 
         analyzer_fn = _lambda.Function(
             self,
@@ -137,7 +155,6 @@ class SecopsCopilotStack(Stack):
                 "PRICE_OUT_PER_M": price_out,
             },
         )
-        Tags.of(analyzer_fn).add("secops-lab", "true")
 
         # --- IAM del analizador (minimo privilegio) -------------------------
         # GetItem: lee el incidente y su cache por escenario.
@@ -208,7 +225,6 @@ class SecopsCopilotStack(Stack):
             retention=logs.RetentionDays.ONE_WEEK,
             removal_policy=RemovalPolicy.DESTROY,
         )
-        Tags.of(api_log_group).add("secops-lab", "true")
 
         api_fn = _lambda.Function(
             self,
@@ -228,7 +244,6 @@ class SecopsCopilotStack(Stack):
                 "ADMIN_TOKEN_PARAM": ADMIN_TOKEN_PARAM,
             },
         )
-        Tags.of(api_fn).add("secops-lab", "true")
 
         # --- Function URL publica con CORS abierto (MVP) ---------------------
         # El CORS se configura aqui y no en el handler para no duplicar cabeceras.
@@ -360,6 +375,99 @@ class SecopsCopilotStack(Stack):
             )
         )
 
+        # --- Web estatica (hito 4) ------------------------------------------
+        # Bucket privado: sin acceso publico, solo CloudFront con OAC.
+        # auto_delete_objects para poder destruir el stack en el laboratorio.
+        website_bucket = s3.Bucket(
+            self,
+            "WebsiteBucket",
+            block_public_access=s3.BlockPublicAccess.BLOCK_ALL,
+            enforce_ssl=True,
+            removal_policy=RemovalPolicy.DESTROY,
+            auto_delete_objects=True,
+        )
+        # El proveedor de auto-eliminacion de CDK se materializa como
+        # CfnResource generico (sin TagManager): los aspectos de etiquetas no
+        # lo alcanzan, asi que sus recursos crudos se etiquetan a mano para que
+        # tambien lleven project=secops-copilot y secops-lab=true.
+        proveedor_auto_delete = self.node.try_find_child(
+            "Custom::S3AutoDeleteObjectsCustomResourceProvider"
+        )
+        if proveedor_auto_delete is not None:
+            for hijo in proveedor_auto_delete.node.find_all():
+                if isinstance(hijo, CfnResource):
+                    hijo.add_property_override("Tags", STACK_TAGS)
+
+        # Cabeceras de seguridad en todas las respuestas de CloudFront. La CSP
+        # solo permite cargar recursos propios y hablar con esta API (la URL
+        # sale del stack, no del codigo de la web).
+        website_csp = (
+            "default-src 'self'; script-src 'self'; style-src 'self'; "
+            "img-src 'self' data:; connect-src 'self' "
+            f"{function_url.url}; "
+            "object-src 'none'; base-uri 'none'; form-action 'none'; "
+            "frame-ancestors 'none'"
+        )
+        security_headers = cloudfront.ResponseHeadersPolicy(
+            self,
+            "WebsiteSecurityHeaders",
+            comment="Cabeceras de seguridad de la web de SecOps Copilot",
+            security_headers_behavior=cloudfront.ResponseSecurityHeadersBehavior(
+                content_security_policy=cloudfront.ResponseHeadersContentSecurityPolicy(
+                    content_security_policy=website_csp,
+                    override=True,
+                ),
+                content_type_options=cloudfront.ResponseHeadersContentTypeOptions(
+                    override=True
+                ),
+                referrer_policy=cloudfront.ResponseHeadersReferrerPolicy(
+                    referrer_policy=cloudfront.HeadersReferrerPolicy.NO_REFERRER,
+                    override=True,
+                ),
+            ),
+        )
+
+        # Distribution con OAC: origen S3 privado y HTTPS obligatorio.
+        distribution = cloudfront.Distribution(
+            self,
+            "WebsiteDistribution",
+            default_root_object="index.html",
+            default_behavior=cloudfront.BehaviorOptions(
+                origin=origins.S3BucketOrigin.with_origin_access_control(website_bucket),
+                viewer_protocol_policy=cloudfront.ViewerProtocolPolicy.REDIRECT_TO_HTTPS,
+                allowed_methods=cloudfront.AllowedMethods.ALLOW_GET_HEAD_OPTIONS,
+                cache_policy=cloudfront.CachePolicy.CACHING_OPTIMIZED,
+                response_headers_policy=security_headers,
+            ),
+            price_class=cloudfront.PriceClass.PRICE_CLASS_100,
+        )
+
+        # Log group del despliegue: retencion de 7 dias y DESTROY (AGENTS.md).
+        website_deploy_log_group = logs.LogGroup(
+            self,
+            "WebsiteDeployLogGroup",
+            retention=logs.RetentionDays.ONE_WEEK,
+            removal_policy=RemovalPolicy.DESTROY,
+        )
+
+        # Despliegue de la web con BucketDeployment: los assets de web/ mas
+        # config.json, que el stack genera con la URL de la Function URL (la
+        # URL de la API no va escrita en el codigo de la pagina).
+        website_deployment = s3_deployment.BucketDeployment(
+            self,
+            "WebsiteDeployment",
+            sources=[
+                s3_deployment.Source.asset(WEB_DIR),
+                s3_deployment.Source.json_data(
+                    "config.json", {"api_base_url": function_url.url}
+                ),
+            ],
+            destination_bucket=website_bucket,
+            distribution=distribution,
+            distribution_paths=["/*"],
+            log_group=website_deploy_log_group,
+        )
+
         CfnOutput(
             self,
             "ApiFunctionUrl",
@@ -383,4 +491,10 @@ class SecopsCopilotStack(Stack):
             "IncidentsTableName",
             value=table.table_name,
             description="Tabla de incidentes",
+        )
+        CfnOutput(
+            self,
+            "WebsiteUrl",
+            value=f"https://{distribution.domain_name}",
+            description="URL de la web estatica (CloudFront)",
         )

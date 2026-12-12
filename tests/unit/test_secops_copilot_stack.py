@@ -1,4 +1,5 @@
-"""Tests del stack CDK: tabla, Lambdas api y analyzer, Function URL, logs e IAM."""
+"""Tests del stack CDK: tabla, Lambdas api y analyzer, Function URL, logs, IAM
+y la web estatica del hito 4 (S3 privado + CloudFront con OAC)."""
 
 import json
 
@@ -122,19 +123,39 @@ def test_tabla_incidents_con_gsi1():
     )
 
 
-def test_dos_lambdas_python_312():
+def test_lambdas_python_312():
+    """Las Lambdas del proyecto son Python 3.12, 256 MB y con timeout
+    explicito; las otras dos las genera CDK para desplegar la web."""
     template = _template()
 
-    template.resource_count_is("AWS::Lambda::Function", 2)
-    assert set(_handlers(template).values()) == {
+    functions = template.find_resources("AWS::Lambda::Function")
+    nuestras = {
+        logical_id: resource["Properties"]
+        for logical_id, resource in functions.items()
+        if resource["Properties"]["Handler"]
+        in ("api.handler.handler", "analyzer.handler.handler")
+    }
+    assert len(nuestras) == 2
+    assert {p["Handler"] for p in nuestras.values()} == {
         "api.handler.handler",
         "analyzer.handler.handler",
     }
-    for resource in template.find_resources("AWS::Lambda::Function").values():
-        properties = resource["Properties"]
+    for properties in nuestras.values():
         assert properties["Runtime"] == "python3.12"
         assert properties["MemorySize"] == 256
         assert properties["Timeout"] in (10, 30)
+
+    # Helpers de CDK (BucketDeployment y auto-delete del bucket de la web):
+    # generados por CDK, tambien con timeout explicito.
+    helpers = [
+        resource["Properties"]
+        for logical_id, resource in functions.items()
+        if logical_id not in nuestras
+    ]
+    assert len(helpers) == 2
+    for properties in helpers:
+        assert properties["Handler"] == "index.handler"
+        assert properties["Timeout"] == 900
 
 
 def test_lambda_api_configuracion():
@@ -222,7 +243,8 @@ def test_function_url_publica_con_cors_abierto():
 def test_log_groups_con_retencion_7_dias():
     template = _template()
 
-    template.resource_count_is("AWS::Logs::LogGroup", 2)
+    # api, analyzer y el despliegue de la web.
+    template.resource_count_is("AWS::Logs::LogGroup", 3)
     for resource in template.find_resources("AWS::Logs::LogGroup").values():
         properties = resource["Properties"]
         assert properties["RetentionInDays"] == 7
@@ -235,15 +257,42 @@ def test_log_groups_con_retencion_7_dias():
 
 
 def test_etiquetas_del_stack():
+    """project=secops-copilot y secops-lab=true en todos los recursos
+    etiquetables, incluidos los que genera CDK para la web."""
     template = _template()
 
-    for resource_type in ("AWS::DynamoDB::Table", "AWS::Lambda::Function"):
+    for resource_type in (
+        "AWS::DynamoDB::Table",
+        "AWS::Lambda::Function",
+        "AWS::IAM::Role",
+        "AWS::S3::Bucket",
+        "AWS::CloudFront::Distribution",
+        "AWS::Logs::LogGroup",
+    ):
         resources = template.find_resources(resource_type)
         assert resources, resource_type
         for resource in resources.values():
             tags = resource["Properties"]["Tags"]
             assert {"Key": "project", "Value": "secops-copilot"} in tags
             assert {"Key": "secops-lab", "Value": "true"} in tags
+
+
+# Acciones de las politicas que genera CDK para desplegar la web (BucketDeployment):
+# helpers, no codigo nuestro, y siempre sobre los buckets del propio stack.
+CDK_HELPER_ACTIONS = {
+    "s3:GetBucket*",
+    "s3:GetObject*",
+    "s3:List*",
+    "s3:Abort*",
+    "s3:DeleteObject*",
+    "s3:PutObject",
+    "s3:PutObjectLegalHold",
+    "s3:PutObjectRetention",
+    "s3:PutObjectTagging",
+    "s3:PutObjectVersionTagging",
+    "cloudfront:CreateInvalidation",
+    "cloudfront:GetInvalidation",
+}
 
 
 def test_iam_minimo_privilegio():
@@ -259,10 +308,25 @@ def test_iam_minimo_privilegio():
 
     statements = _statements(template)
     assert statements, "se esperaba al menos una politica IAM inline"
-    by_sid = {statement["Sid"]: statement for _, statement in statements}
+    # Las declaraciones con Sid son las nuestras (con justificacion por Sid);
+    # las que no llevan Sid las genera CDK para el BucketDeployment.
+    con_sid = [(logical_id, st) for logical_id, st in statements if "Sid" in st]
+    helpers = [(logical_id, st) for logical_id, st in statements if "Sid" not in st]
+    by_sid = {statement["Sid"]: statement for _, statement in con_sid}
     assert set(by_sid) == EXPECTED_SIDS
 
-    for logical_id, statement in statements:
+    for logical_id, statement in helpers:
+        # Las declaraciones sin Sid son del helper de BucketDeployment que
+        # genera CDK: acciones acotadas (el recurso "*" de CreateInvalidation
+        # lo emite CDK, no hay codigo nuestro ahi).
+        assert logical_id.startswith("CustomCDKBucketDeployment"), logical_id
+        actions = statement["Action"]
+        if isinstance(actions, str):
+            actions = [actions]
+        assert set(actions) <= CDK_HELPER_ACTIONS, actions
+        assert "*" not in actions
+
+    for logical_id, statement in con_sid:
         sid = statement["Sid"]
         actions = statement["Action"]
         if isinstance(actions, str):
@@ -334,7 +398,11 @@ def test_iam_minimo_privilegio():
 def test_iam_bedrock_sin_ids_de_cuenta_en_el_codigo():
     """La cuenta del perfil de inferencia es un pseudo-parametro de CFN."""
     template = _template()
-    by_sid = {statement["Sid"]: statement for _, statement in _statements(template)}
+    by_sid = {
+        statement["Sid"]: statement
+        for _, statement in _statements(template)
+        if "Sid" in statement
+    }
 
     profile = json.dumps(by_sid["BedrockInferenceProfile"]["Resource"])
     assert "AWS::AccountId" in profile
@@ -366,3 +434,148 @@ def test_iam_bedrock_sin_ids_de_cuenta_en_el_codigo():
     for item in dumped:
         assert item.count("foundation-model/amazon.nova-2-lite-v1:0") == 1
         assert '"*"' not in item
+
+
+# --- Web estatica (hito 4) ---------------------------------------------------
+
+
+def test_web_bucket_privado():
+    """Bucket de la web sin acceso publico: bloqueado al 100% y destruible."""
+    template = _template()
+
+    template.resource_count_is("AWS::S3::Bucket", 1)
+    template.has_resource_properties(
+        "AWS::S3::Bucket",
+        {
+            "PublicAccessBlockConfiguration": {
+                "BlockPublicAcls": True,
+                "BlockPublicPolicy": True,
+                "IgnorePublicAcls": True,
+                "RestrictPublicBuckets": True,
+            }
+        },
+    )
+    template.has_resource(
+        "AWS::S3::Bucket",
+        {"DeletionPolicy": "Delete", "UpdateReplacePolicy": "Delete"},
+    )
+
+
+def test_web_bucket_policy_solo_cloudfront():
+    """Politica del bucket: HTTPS obligatorio y lectura unica por OAC."""
+    template = _template()
+
+    policies = template.find_resources("AWS::S3::BucketPolicy")
+    assert len(policies) == 1
+    statements = next(iter(policies.values()))["Properties"]["PolicyDocument"][
+        "Statement"
+    ]
+
+    denegar_plano = [
+        statement
+        for statement in statements
+        if statement["Effect"] == "Deny"
+        and statement.get("Condition")
+        == {"Bool": {"aws:SecureTransport": "false"}}
+    ]
+    assert len(denegar_plano) == 1
+
+    oac = [
+        statement
+        for statement in statements
+        if statement["Principal"]
+        == {"Service": "cloudfront.amazonaws.com"}
+    ]
+    assert len(oac) == 1
+    assert oac[0]["Action"] == "s3:GetObject"
+    dumped = json.dumps(oac[0])
+    assert "distribution" in dumped, "la condicion SourceArn debe ser la distribution"
+    assert "/*" in json.dumps(oac[0]["Resource"]), "GetObject sobre objetos/*"
+
+
+def test_cloudfront_con_oac():
+    """Distribution con OAC hacia el bucket privado, HTTPS y raiz index.html."""
+    template = _template()
+
+    template.resource_count_is("AWS::CloudFront::OriginAccessControl", 1)
+    template.has_resource_properties(
+        "AWS::CloudFront::Distribution",
+        {
+            "DistributionConfig": assertions.Match.object_like(
+                {
+                    "DefaultRootObject": "index.html",
+                    "DefaultCacheBehavior": assertions.Match.object_like(
+                        {
+                            "ViewerProtocolPolicy": "redirect-to-https",
+                            "AllowedMethods": ["GET", "HEAD", "OPTIONS"],
+                        }
+                    ),
+                }
+            )
+        },
+    )
+
+
+def test_cabeceras_seguridad_cloudfront():
+    """CSP restrictiva (solo la propia API), nosniff y sin referrer."""
+    template = _template()
+
+    policies = template.find_resources("AWS::CloudFront::ResponseHeadersPolicy")
+    assert len(policies) == 1
+    config = next(iter(policies.values()))["Properties"][
+        "ResponseHeadersPolicyConfig"
+    ]
+    security = config["SecurityHeadersConfig"]
+
+    # La CSP se construye con la Function URL (token de CloudFormation).
+    csp = json.dumps(security["ContentSecurityPolicy"]["ContentSecurityPolicy"])
+    assert security["ContentSecurityPolicy"]["Override"] is True
+    assert "default-src 'self'" in csp
+    assert "script-src 'self'" in csp
+    assert "connect-src 'self'" in csp
+    assert "ApiFunctionFunctionUrl" in csp, "connect-src debe incluir la API"
+    assert "object-src 'none'" in csp
+    assert "base-uri 'none'" in csp
+    assert "form-action 'none'" in csp
+    assert "frame-ancestors 'none'" in csp
+
+    assert security["ContentTypeOptions"] == {"Override": True}
+    assert security["ReferrerPolicy"] == {
+        "ReferrerPolicy": "no-referrer",
+        "Override": True,
+    }
+
+
+def test_despliegue_web_genera_config_json():
+    """BucketDeployment sube web/ y config.json con la Function URL."""
+    template = _template()
+
+    deployments = template.find_resources("Custom::CDKBucketDeployment")
+    assert len(deployments) == 1
+    properties = next(iter(deployments.values()))["Properties"]
+
+    # Dos fuentes: los assets de web/ y config.json generado.
+    assert len(properties["SourceObjectKeys"]) == 2
+    assert len(properties["SourceMarkers"]) == 2
+    # El segundo marcador sustituye la URL de la Function en config.json.
+    marcador = json.dumps(properties["SourceMarkers"][1])
+    assert "ApiFunctionFunctionUrl" in marcador
+    assert "FunctionUrl" in marcador
+    # Invalidacion de la distribution y poda de objetos obsoletos.
+    assert properties["WaitForDistributionInvalidation"] is True
+    assert properties["Prune"] is True
+    assert properties["DistributionPaths"] == ["/*"]
+    assert "DestinationBucketName" in properties
+
+
+def test_salida_website_url():
+    template = _template()
+
+    template.has_output(
+        "WebsiteUrl",
+        {
+            "Value": assertions.Match.object_like(
+                {"Fn::Join": ["", ["https://", assertions.Match.any_value()]]}
+            )
+        },
+    )
