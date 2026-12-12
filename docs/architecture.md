@@ -107,7 +107,10 @@ Verificar cada tecnica en attack.mitre.org antes de usarla.
   - `PutBucketAcl`: `bucket` y `principal: AllUsers`, solo si la ACL es
     publica (predefinida o concesion a AllUsers/AuthenticatedUsers);
   - `DeletePublicAccessBlock`: `bucket`;
-  - `CreateAccessKey`: `user_name` y `status` (nunca el id de la clave).
+  - `CreateAccessKey`: `status` y `user_name` siempre `usuario-oculto` (ni el
+    usuario de la peticion ni el de quien llama; nunca el id de la clave). La
+    remediacion de `clave-iam-nueva` es solo simulada y su comando usa el
+    marcador `<usuario>` del catalogo, asi que no necesita el nombre real.
   Los parametros se validan con las mismas expresiones regulares que la
   remediacion real. Despues se aplica `sanitize.py`.
 - Datos del actor (los incidentes se ven en la API publica, sin login):

@@ -13,7 +13,7 @@ from boto3.dynamodb.conditions import Key
 from boto3.dynamodb.types import TypeSerializer
 from botocore.stub import Stubber
 
-from secops_copilot.api import handler
+from secops_copilot.api import catalog, handler
 
 REGION = "eu-north-1"
 TABLE_NAME = "secops-incidents"
@@ -1046,6 +1046,82 @@ def test_clave_iam_solo_admite_modo_simulado(stub, ssm_stub, monkeypatch):
     )
 
     assert response["statusCode"] == 403
+
+
+def cloudtrail_access_key_incident() -> dict:
+    """Incidente de clave-iam-nueva como lo crea el recolector (hito 5): el
+    usuario IAM siempre oculto y el informe con el comando del catalogo."""
+    item = analyzed_incident("clave-iam-nueva")
+    item["source"] = "cloudtrail"
+    item["event"] = {
+        "name": "CreateAccessKey",
+        "time": CREATED_AT,
+        "region": "us-east-1",
+        "actor_type": "assumed-role",
+        "actor_name": "RoleSecopsLabDemo",
+        "source_ip_masked": "oculta",
+        "client": "aws-cli",
+        "params": {"user_name": "usuario-oculto", "status": "Active"},
+    }
+    item["report"] = {
+        "severity": "MEDIUM",
+        "summary": "Clave de acceso creada para un usuario",
+        "score": 50,
+        "remediation": catalog.get("clave-iam-nueva")["remediation"],
+    }
+    return item
+
+
+def test_clave_iam_de_cloudtrail_con_usuario_oculto_deniega_el_modo_real(
+    stub, ssm_stub, monkeypatch
+):
+    """Con el usuario oculto, el modo real sigue sin estar permitido: 403 y
+    auditoria `modo_no_permitido`, sin ninguna llamada a IAM ni a otro
+    servicio (no hay stub de IAM: cualquier llamada fallaria)."""
+    monkeypatch.setattr(handler, "_now_iso", lambda: DECIDED_AT)
+    _stub_token(ssm_stub)
+    audit = audit_item("APPROVE", "admin", "real", "DENIED", "", reason="modo_no_permitido")
+    stub_get_incident(stub, cloudtrail_access_key_incident())
+    stub.add_response("put_item", {}, {"TableName": TABLE_NAME, "Item": audit})
+
+    response = handler.handler(
+        make_decision_event(
+            "POST",
+            f"/api/incidents/{INCIDENT_ID}/approve",
+            {"mode": "real"},
+            {"x-admin-token": ADMIN_TOKEN},
+        ),
+        None,
+    )
+
+    assert response["statusCode"] == 403
+    assert body(response) == {"error": "Prohibido"}
+
+
+def test_clave_iam_de_cloudtrail_con_usuario_oculto_se_aprueba_simulado(stub, monkeypatch):
+    """La decision simulada funciona igual con el usuario oculto, y el comando
+    propuesto es el del catalogo, con el marcador <usuario>."""
+    monkeypatch.setattr(handler, "_now_iso", lambda: DECIDED_AT)
+    decision = {"by": "demo", "at": DECIDED_AT, "mode": "simulated", "note": ""}
+    audit = audit_item("APPROVE", "demo", "simulated", "APPROVED_SIMULATED", "")
+    stub_get_incident(stub, cloudtrail_access_key_incident())
+    stub.add_response("update_item", {}, expected_decision_update("APPROVED_SIMULATED", decision))
+    stub.add_response("put_item", {}, {"TableName": TABLE_NAME, "Item": audit})
+    _stub_audit_query(stub, [audit])
+
+    response = handler.handler(
+        make_decision_event("POST", f"/api/incidents/{INCIDENT_ID}/approve", {}),
+        None,
+    )
+
+    assert response["statusCode"] == 200
+    incident = body(response)
+    assert incident["status"] == "APPROVED_SIMULATED"
+    assert incident["event"]["params"]["user_name"] == "usuario-oculto"
+    remediation = incident["report"]["remediation"]
+    assert remediation["modes"] == ["simulated"]
+    assert "--user-name <usuario>" in remediation["command"]
+    assert "usuario-oculto" not in remediation["command"]
 
 
 def test_fallo_al_ejecutar_la_remediacion_audita_y_devuelve_502(

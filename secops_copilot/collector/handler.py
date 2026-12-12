@@ -10,7 +10,8 @@ Flujo (docs/architecture.md, "Recolector"):
    (limite de LookupEvents: 2 por segundo).
 3. Ignora los eventos hechos por los roles de este stack.
 4. De cada evento solo se extraen hechos acotados (id del security group,
-   protocolo, puerto, CIDR, nombre del bucket, si es publico, usuario IAM...):
+   protocolo, puerto, CIDR, nombre del bucket, si es publico, estado de la
+   clave IAM con el usuario siempre "usuario-oculto"...):
    nunca el documento de politica ni la ACL completos. Del actor: IP siempre
    "oculta", cliente reducido a su familia (aws-cli, console, sdk...) y solo el
    nombre del rol del sessionIssuer. Despues se aplica `sanitize.py`.
@@ -87,6 +88,8 @@ MAX_WALK_DEPTH = 6
 # nunca se guarda, el cliente se reduce a su familia y el actor es solo el
 # nombre del rol (sessionIssuer), nunca la sesion ni un usuario.
 SOURCE_IP_HIDDEN = "oculta"
+# Usuario IAM de CreateAccessKey: nunca el nombre real.
+HIDDEN_USER = "usuario-oculto"
 CLIENT_FAMILIES = ("aws-cli", "console", "sdk", "cloudformation", "terraform",
                    "servicio-aws", "otro")
 
@@ -371,19 +374,18 @@ def _facts_delete_public_access_block(request: dict, detail: dict) -> dict | Non
 
 
 def _facts_access_key(request: dict, detail: dict) -> dict | None:
-    """Usuario IAM y estado de la clave; nunca el id de la clave."""
-    user_name = request.get("userName")
-    identity = detail.get("userIdentity") or {}
-    if user_name is None and identity.get("type") == "IAMUser":
-        # Sin userName la clave es del propio usuario que hace la llamada.
-        user_name = identity.get("userName")
-    if not isinstance(user_name, str) or not _NAME_RE.fullmatch(user_name):
-        return None
+    """Estado de la clave y el usuario siempre como "usuario-oculto".
+
+    Ni el usuario IAM de la peticion ni (si falta) el de quien llama se
+    guardan: se verian en la API publica. La remediacion de clave-iam-nueva es
+    solo simulada y su comando usa el marcador `<usuario>` del catalogo, asi
+    que no necesita el nombre real. Nunca se guarda el id de la clave.
+    """
     status = (
         ((detail.get("responseElements") or {}).get("accessKey") or {}).get("status")
     )
     return {
-        "user_name": user_name,
+        "user_name": HIDDEN_USER,
         "status": status if status in ("Active", "Inactive") else "Active",
     }
 

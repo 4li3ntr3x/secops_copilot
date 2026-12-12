@@ -532,7 +532,7 @@ FORBIDDEN_FRAGMENTS = (
     "AccessControlPolicy", "Grant", "Owner", "FULL_CONTROL", "propietario",
     "c" * 64, FAKE_ACCOUNT, FAKE_IP, FAKE_KEY_ID, "AKIA", "ASIA", "AROA",
     "arn:", "principalId", "accountId", "accessKeyId", "sessionContext",
-    "requestParameters", "responseElements",
+    "requestParameters", "responseElements", "lab-user-demo",
 )
 
 
@@ -568,7 +568,7 @@ FORBIDDEN_FRAGMENTS = (
             "bucket-publico",
             {"bucket": LAB_BUCKET},
         ),
-        (access_key_event(), "clave-iam-nueva", {"user_name": "lab-user-demo", "status": "Active"}),
+        (access_key_event(), "clave-iam-nueva", {"user_name": "usuario-oculto", "status": "Active"}),
         (sg_event(), "sg-ssh-abierto", SG_EVENT["params"]),
     ],
     ids=["politica", "politica-texto", "acl", "bloqueo-publico", "clave-iam", "sg"],
@@ -760,6 +760,37 @@ def test_actor_sin_rol_no_guarda_nombre(user_identity):
     assert "actor_name" not in incident
     assert IAM_USER not in json.dumps(incident)
     assert FAKE_ACCOUNT not in json.dumps(incident)
+
+
+@pytest.mark.parametrize(
+    ("request_params", "user_identity"),
+    [
+        # Clave para otro usuario: userName en la peticion.
+        ({"userName": IAM_USER}, None),
+        # Clave propia: sin userName, el usuario es quien llama.
+        ({}, {"type": "IAMUser", "principalId": "AIDAEXAMPLEID",
+              "arn": f"arn:aws:iam::{FAKE_ACCOUNT}:user/{IAM_USER}",
+              "accountId": FAKE_ACCOUNT, "userName": IAM_USER}),
+    ],
+    ids=["usuario-de-la-peticion", "usuario-que-llama"],
+)
+def test_clave_iam_usuario_siempre_oculto(request_params, user_identity):
+    extra = {"userIdentity": user_identity} if user_identity else {}
+    data = detail(
+        "CreateAccessKey", request_params, region="us-east-1",
+        eventSource="iam.amazonaws.com",
+        responseElements={"accessKey": {"userName": IAM_USER, "accessKeyId": FAKE_KEY_ID,
+                                        "status": "Active"}},
+        **extra,
+    )
+
+    scenario, incident = collector.incident_event(raw("ev-iam-oculto", data), frozenset())
+
+    assert scenario == "clave-iam-nueva"
+    assert incident["params"] == {"user_name": "usuario-oculto", "status": "Active"}
+    serialized = json.dumps(incident)
+    assert IAM_USER not in serialized
+    assert FAKE_KEY_ID not in serialized
 
 
 def test_roles_del_stack_se_siguen_ignorando_por_arn():
