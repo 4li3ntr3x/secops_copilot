@@ -11,7 +11,53 @@ Una unica Lambda `api` con Function URL (CORS abierto en el MVP). Todas las resp
 | POST /api/incidents/{id}/approve | publico (simulada) / token (real) | Cuerpo `{"mode": "simulated" o "real", "note": "..."}` |
 | POST /api/incidents/{id}/reject | publico | Cuerpo `{"note": "..."}` |
 
-`mode: real` exige la cabecera `x-admin-token` y recursos con `secops-lab=true`; si no, 403.
+## Decisiones (hito 3)
+
+Ambos endpoints responden **200 con el objeto incidente** (estado nuevo,
+`decision` y `audit` completo) y solo se aceptan con `status: ANALYZED`; en
+cualquier otro estado, **403** `{"error": "Prohibido"}`. Incidente inexistente:
+404. Cuerpo que no es JSON o `mode` desconocido: 400. Metodo distinto de POST:
+405. La escritura en DynamoDB va condicionada al estado: si otra decision gana
+la carrera, la respuesta es 403 y no se pisa lo anterior.
+
+- `mode` por defecto `simulated` (sin token, sin llamadas a AWS).
+- `mode: real` exige la cabecera `x-admin-token`, comparada en tiempo constante
+  con el parametro SSM SecureString `/secops-copilot/admin-token` (lo crea el
+  administrador). Sin token valido: **403** generico.
+- `reject` no ejecuta nada: su modo es siempre `simulated`.
+- `note` se guarda acotado (max. 200 caracteres) y sin datos sensibles.
+
+Modo real, en este orden; cada denegacion responde 403 y queda **auditada**:
+
+1. token de administrador valido (`reason: token_invalido`)
+2. el escenario admite remediacion real en el catalogo
+   (`reason: modo_no_permitido`; `clave-iam-nueva` es solo simulado)
+3. el recurso tiene la etiqueta `secops-lab=true`, comprobada con
+   `DescribeSecurityGroups` o `GetBucketTagging` (`reason: recurso_sin_etiqueta`)
+4. ejecucion de la unica accion permitida:
+   - `sg-ssh-abierto` → `ec2:RevokeSecurityGroupIngress` (quita la regla)
+   - `bucket-publico` → `s3:PutPublicAccessBlock` (reactiva el bloqueo)
+
+Si la accion falla, el incidente **sigue en ANALYZED** para reintentar, se
+audita `result: ERROR` y la respuesta es 502.
+
+### Auditoria
+
+Cada decision o denegacion crea una entrada pk `INC#<id>`, sk `AUDIT#<iso>`:
+
+```json
+{"action": "APPROVE", "by": "demo o admin", "mode": "simulated o real",
+ "result": "APPROVED_SIMULATED | APPROVED_EXECUTED | REJECTED | DENIED | ERROR",
+ "reason": "token_invalido | modo_no_permitido | recurso_sin_etiqueta | datos_invalidos | ejecucion_fallida",
+ "note": ""}
+```
+
+`reason` solo aparece en denegaciones y fallos; `by` es `admin` cuando el token
+es valido y `demo` en el resto. El token presentado nunca se guarda.
+
+Ademas, `POST /api/demo/{scenario_id}` devuelve **201** aunque falle la
+invocacion asincrona del analizador: el incidente queda en `NEW` y el fallo
+solo va al log.
 
 ## Objeto incidente
 

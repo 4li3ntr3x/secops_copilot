@@ -18,6 +18,11 @@ NEW -> ANALYZED -> APPROVED_SIMULATED | APPROVED_EXECUTED | REJECTED | FAILED
 Si Bedrock falla, el incidente pasa a FAILED con un mensaje generico
 (`No se pudo completar el analisis`); el detalle solo va a los logs.
 
+Las decisiones (hito 3) solo se aceptan desde ANALYZED y con escritura
+condicionada al estado; una decision que no llega a aplicarse responde 403 y no
+genera auditoria. Si la remediacion real falla, el incidente sigue ANALYZED
+(para reintentar) y el fallo se audita como ERROR.
+
 ## DynamoDB (tabla unica `secops-incidents`, bajo demanda)
 - Incidente: pk `INC#<id>`, sk `META`
 - Auditoria: pk `INC#<id>`, sk `AUDIT#<iso>`
@@ -39,6 +44,33 @@ Verificar cada tecnica en attack.mitre.org antes de usarla.
 - Descartar: accessKeyId, principalId, accountId, ARN de Identity Center, sesion completa.
 - Enmascarar: ARN (`...:role/NombreRol`, sin cuenta) e IP (`203.0.113.x`).
 - Al modelo solo: eventName, eventTime, region, tipo de identidad, nombre del rol, IP enmascarada, cliente y los parametros relevantes (puerto, protocolo, CIDR, bucket).
+
+## Remediacion real (hito 3)
+- Token: cabecera `x-admin-token` comparada en tiempo constante con el parametro
+  SSM SecureString `/secops-copilot/admin-token` (lo crea el administrador; el
+  stack solo lo lee con `ssm:GetParameter` sobre esa ARN).
+- Antes de actuar se comprueba la etiqueta `secops-lab=true` en el propio
+  recurso (`ec2:DescribeSecurityGroups` o `s3:GetBucketTagging`); sin etiqueta,
+  403 y auditoria `DENIED`.
+- Acciones permitidas, y unicas: `ec2:RevokeSecurityGroupIngress` y
+  `s3:PutBucketPublicAccessBlock` (la accion IAM de la API
+  `s3.PutPublicAccessBlock`; no existe `s3:PutPublicAccessBlock`).
+- IAM con condicion `aws:ResourceTag/secops-lab=true` en ambas acciones, segun
+  la referencia de autorizacion de AWS. Excepcion documentada:
+  `ec2:DescribeSecurityGroups` es accion List y **no admite permisos a nivel de
+  recurso** (solo `ec2:Region`), por lo que su recurso es `*`; se compensa en
+  codigo: la llamada sirve para leer la etiqueta y sin ella no se actua.
+  `s3:GetBucketTagging` si admite recurso por bucket, pero **no puede llevar la
+  condicion de etiqueta**: con ella, un recurso sin etiqueta devolveria
+  AccessDenied en vez de la etiqueta que hay que comprobar.
+- Los parametros del incidente (group_id, puerto, CIDR, bucket) se validan en
+  codigo antes de llamar a AWS: los datos no son de confianza.
+
+## Analisis (hito 2 y 3)
+- Converse con tool use forzado; `maxTokens` limitado y concurrencia reservada 3
+  en la Lambda analyzer.
+- En el prompt, el resumen no debe usar palabras de severidad (critico, alto,
+  medio, bajo): la severidad va unicamente en su campo.
 
 ## Recolector
 - Consulta LookupEvents por cada nombre de evento (una llamada por nombre; limite de 2 peticiones por segundo).

@@ -4,24 +4,35 @@ Copiloto de seguridad para AWS: detecta cambios de riesgo, los explica, propone 
 correccion y espera la decision de una persona. El diseno esta en `docs/`
 (arquitectura, contrato de la API y prompts por hito).
 
-## Estado: hito 2 (analizador)
+## Estado: hito 3 (decision y auditoria)
 
 - **DynamoDB** tabla unica `secops-incidents` (bajo demanda, clave `pk`/`sk` y
-  `GSI1` por fecha de creacion para el listado).
+  `GSI1` por fecha de creacion para el listado; auditoria en `AUDIT#<iso>`).
 - **Lambda `api`** (Python 3.12, 256 MB, timeout 10 s, concurrencia reservada 5,
   logs con retencion de 7 dias) con **Function URL publica** y CORS abierto:
   - `GET /api/health` → `{"ok": true}`
   - `GET /api/incidents` → `{"incidents": [...]}`, max. 50 y mas nuevos primero
   - `GET /api/incidents/{id}` → objeto incidente con `report`, `decision` y `audit`
   - `POST /api/demo/{scenario_id}` → crea un incidente `NEW` (con `event.time` =
-    hora actual en UTC) y lanza el analisis de forma asincrona
-- **Lambda `analyzer`** (timeout 30 s): **Bedrock Converse con tool use
-  forzado** (`registrar_informe`: severidad, resumen y puntuacion de 0 a 100,
-  `maxTokens` limitado). La tecnica MITRE y la remediacion salen del
-  **catalogo**, nunca del modelo, y la severidad no baja del minimo del
-  catalogo. Si Bedrock falla → estado `FAILED` con mensaje generico; el coste se
-  calcula desde `usage` con `PRICE_IN_PER_M` y `PRICE_OUT_PER_M` en variables de
-  entorno.
+    hora actual en UTC) y lanza el analisis de forma asincrona; si la invocacion
+    falla responde igualmente 201 y el fallo solo va al log
+  - `POST /api/incidents/{id}/approve` y `/reject` → decision **solo desde
+    `ANALYZED`**, con escritura condicionada al estado y entrada de auditoria
+- **Lambda `analyzer`** (timeout 30 s, concurrencia reservada 3): **Bedrock
+  Converse con tool use forzado** (`registrar_informe`: severidad, resumen sin
+  palabras de severidad y puntuacion de 0 a 100, `maxTokens` limitado). La
+  tecnica MITRE y la remediacion salen del **catalogo**, nunca del modelo, y la
+  severidad no baja del minimo del catalogo. Si Bedrock falla → estado `FAILED`
+  con mensaje generico; el coste se calcula desde `usage` con `PRICE_IN_PER_M` y
+  `PRICE_OUT_PER_M` en variables de entorno.
+- **Modo real acotado** (hito 3): cabecera `x-admin-token` comparada en tiempo
+  constante con el parametro SSM SecureString `/secops-copilot/admin-token`
+  (lo crea el administrador, el stack no), recurso con etiqueta
+  `secops-lab=true` comprobada antes de actuar, y unicas acciones
+  `ec2:RevokeSecurityGroupIngress` y `s3:PutPublicAccessBlock`. IAM con
+  condicion `aws:ResourceTag/secops-lab=true` (excepciones documentadas en
+  `docs/architecture.md`). Sin token valido o sin etiqueta → 403 generico y
+  auditoria `DENIED`.
 - **Cache por escenario** en DynamoDB (`CACHE#<scenario_id>`): el analisis se
   reutiliza, sin llamada al modelo y con coste cero.
 - **Saneado** `secops_copilot/sanitize.py` (docs/architecture.md): allowlist de
@@ -31,7 +42,7 @@ correccion y espera la decision de una persona. El diseno esta en `docs/`
 - **3 escenarios sinteticos**: `sg-ssh-abierto`, `bucket-publico`, `clave-iam-nueva`
   (datos falsos, IP enmascarada, sin ARN ni IDs de cuenta).
 
-Errores fijos: `{"error": "mensaje"}` con 400, 404, 405 o 502. El CORS se
+Errores fijos: `{"error": "mensaje"}` con 400, 403, 404, 405 o 502. El CORS se
 configura en la Function URL y no en el handler para no duplicar cabeceras.
 
 ## Comandos
@@ -48,6 +59,13 @@ cdk deploy       # solo con OK previo, segun AGENTS.md
 
 La region `eu-north-1` esta fijada en `app.py`. Ningun comando de despliegue se
 ejecuta sin OK explicito.
+
+Para el modo real de decision, el administrador crea (y nunca este stack) el
+parametro SecureString que la API solo lee:
+
+```bash
+aws ssm put-parameter --name /secops-copilot/admin-token --type SecureString --value '<token>'
+```
 
 El modelo y las tarifas se pueden sobrescribir en el despliegue:
 `cdk deploy -c model_id=... -c price_in_per_m=... -c price_out_per_m=...`
