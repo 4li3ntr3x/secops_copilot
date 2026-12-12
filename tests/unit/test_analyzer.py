@@ -459,3 +459,13 @@ def test_esquema_de_la_herramienta():
     assert schema["additionalProperties"] is False
     assert schema["required"] == ["severity", "summary", "score"]
     assert set(analyzer.SEVERITIES) == {"LOW", "MEDIUM", "HIGH", "CRITICAL"}
+
+
+def test_resumen_sin_palabras_de_severidad():
+    """La severidad va en su campo: el resumen no debe repetirla en palabras."""
+    assert "palabras de severidad" in analyzer.SYSTEM_PROMPT
+    assert "critico, alto, medio, bajo" in analyzer.SYSTEM_PROMPT
+    summary = analyzer.TOOL_SPEC["toolSpec"]["inputSchema"]["json"]["properties"][
+        "summary"
+    ]
+    assert "sin palabras de severidad" in summary["description"]
