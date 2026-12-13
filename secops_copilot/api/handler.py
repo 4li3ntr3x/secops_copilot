@@ -66,6 +66,19 @@ _BUCKET_RE = re.compile(r"[a-z0-9][a-z0-9.-]{1,61}[a-z0-9]")
 _CIDR_RE = re.compile(r"\d{1,3}(\.\d{1,3}){3}/\d{1,2}")
 _PROTOCOLS = ("tcp", "udp", "icmp")
 
+# Remediacion real denegada por AWS (IAM o, en S3, bucket sin ABAC: la
+# condicion aws:ResourceTag no se evalua y se aplica la denegacion por defecto).
+# Mensaje fijo: el de AWS no se devuelve nunca (lleva ARNs e IDs de cuenta).
+REMEDIATION_DENIED_CODES = frozenset(
+    {"AccessDenied", "AccessDeniedException", "UnauthorizedOperation"}
+)
+REMEDIATION_DENIED_MESSAGE = (
+    "AWS denegó la remediación real. Revisa la etiqueta secops-lab y, en "
+    "buckets, ABAC activado."
+)
+# Forma de un codigo de error de AWS: solo eso pasa a la auditoria.
+_AWS_ERROR_CODE_RE = re.compile(r"[A-Za-z][A-Za-z0-9.]{0,63}")
+
 # Escenarios con remediacion real (unicas acciones ejecutables en modo real).
 _REAL_SCENARIOS = ("sg-ssh-abierto", "bucket-publico")
 
@@ -85,11 +98,16 @@ _SCENARIOS = None
 
 
 class HttpError(Exception):
-    """Error controlado que se traduce a una respuesta con mensaje fijo."""
+    """Error controlado que se traduce a una respuesta con mensaje fijo.
 
-    def __init__(self, status: int) -> None:
-        super().__init__(ERRORS[status])
+    `message` solo admite constantes de este modulo (p. ej.
+    REMEDIATION_DENIED_MESSAGE), nunca texto que venga de AWS ni del cliente.
+    """
+
+    def __init__(self, status: int, message: str | None = None) -> None:
+        super().__init__(message or ERRORS[status])
         self.status = status
+        self.message = message or ERRORS[status]
 
 
 def _table():
@@ -167,8 +185,8 @@ def _response(status: int, body) -> dict:
     }
 
 
-def _error(status: int) -> dict:
-    return _response(status, {"error": ERRORS[status]})
+def _error(status: int, message: str | None = None) -> dict:
+    return _response(status, {"error": message or ERRORS[status]})
 
 
 def _incident_view(item: dict, audit: list) -> dict:
@@ -491,10 +509,13 @@ def _put_audit(
     reason: str,
     note: str,
     at: str | None = None,
+    aws_error_code: str | None = None,
 ) -> None:
     """Entrada de auditoria (sk AUDIT#<iso>): quien, modo y resultado.
 
     Sin datos sensibles: ni el token presentado, ni identificadores del recurso.
+    `aws_error_code` es solo el codigo de error de AWS (p. ej. AccessDenied),
+    nunca su mensaje.
     """
     entry = {
         "pk": pk,
@@ -507,6 +528,8 @@ def _put_audit(
     }
     if reason:
         entry["reason"] = reason
+    if aws_error_code:
+        entry["aws_error_code"] = aws_error_code
     _table().put_item(Item=entry)
     logger.info(
         "auditoria: incident=%s accion=%s resultado=%s motivo=%s",
@@ -568,12 +591,27 @@ def _decide(action: str, incident_id: str, event: dict) -> dict:
         except ValueError:
             logger.warning("datos de remediacion invalidos: %s", incident_id)
             _deny(pk, incident_id, action, mode, "datos_invalidos", note, by)
-        except ClientError:
+        except ClientError as exc:
             # Sin cambio de estado: el incidente sigue ANALYZED para reintentar.
+            # A la auditoria y a la respuesta solo llega el codigo de error,
+            # nunca el mensaje de AWS (lleva ARNs e IDs de cuenta).
+            code = str(exc.response.get("Error", {}).get("Code") or "")
+            if not _AWS_ERROR_CODE_RE.fullmatch(code):
+                code = "Desconocido"
             _put_audit(
-                pk, incident_id, action, by, mode, "ERROR", "ejecucion_fallida", note
+                pk,
+                incident_id,
+                action,
+                by,
+                mode,
+                "ERROR",
+                "ejecucion_fallida",
+                note,
+                aws_error_code=code,
             )
             logger.exception("remediacion fallida: %s", incident_id)
+            if code in REMEDIATION_DENIED_CODES:
+                raise HttpError(502, REMEDIATION_DENIED_MESSAGE)
             raise HttpError(502)
 
     if action == "reject":
@@ -662,7 +700,7 @@ def handler(event: dict, context) -> dict:
     try:
         return _dispatch(method, path, event)
     except HttpError as exc:
-        return _error(exc.status)
+        return _error(exc.status, exc.message)
     except ClientError:
         logger.exception("fallo de AWS en %s %s", method, path)
         return _error(502)

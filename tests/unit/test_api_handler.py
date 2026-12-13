@@ -82,7 +82,15 @@ def analyzed_incident(scenario_id: str = "sg-ssh-abierto", status: str = "ANALYZ
     }
 
 
-def audit_item(action: str, by: str, mode: str, result: str, note: str, reason: str = "") -> dict:
+def audit_item(
+    action: str,
+    by: str,
+    mode: str,
+    result: str,
+    note: str,
+    reason: str = "",
+    aws_error_code: str = "",
+) -> dict:
     """Entrada de auditoria esperada (sk AUDIT#<hora de la decision>)."""
     entry = {
         "pk": PK,
@@ -95,6 +103,8 @@ def audit_item(action: str, by: str, mode: str, result: str, note: str, reason: 
     }
     if reason:
         entry["reason"] = reason
+    if aws_error_code:
+        entry["aws_error_code"] = aws_error_code
     return entry
 
 
@@ -1151,7 +1161,8 @@ def test_fallo_al_ejecutar_la_remediacion_audita_y_devuelve_502(
         http_status_code=400,
     )
     audit = audit_item(
-        "APPROVE", "admin", "real", "ERROR", "", reason="ejecucion_fallida"
+        "APPROVE", "admin", "real", "ERROR", "", reason="ejecucion_fallida",
+        aws_error_code="InvalidGroup.NotFound",
     )
     stub_get_incident(stub, analyzed_incident())
     # Sin update_item: el estado no cambia.
@@ -1166,6 +1177,200 @@ def test_fallo_al_ejecutar_la_remediacion_audita_y_devuelve_502(
         ),
         None,
     )
+
+    assert response["statusCode"] == 502
+    assert body(response) == {"error": "Error interno"}
+
+
+# --- Remediacion real denegada por AWS -----------------------------------------
+
+# Mensaje de AWS sintetico con lo que nunca debe salir: ARN e ID de cuenta.
+FAKE_ACCOUNT = "111122223333"
+FAKE_ROLE_ARN = (
+    f"arn:aws:sts::{FAKE_ACCOUNT}:assumed-role/SecopsCopilotStack-ApiRole/sesion-api"
+)
+DENIED_AWS_MESSAGE = (
+    f"User: {FAKE_ROLE_ARN} is not authorized to perform: "
+    f"s3:PutBucketPublicAccessBlock on resource: arn:aws:s3:::{BUCKET} "
+    "because no identity-based policy allows the action"
+)
+DENIED_RESPONSE = {
+    "error": (
+        "AWS denegó la remediación real. Revisa la etiqueta secops-lab y, "
+        "en buckets, ABAC activado."
+    )
+}
+
+
+def _approve_real():
+    return handler.handler(
+        make_decision_event(
+            "POST",
+            f"/api/incidents/{INCIDENT_ID}/approve",
+            {"mode": "real"},
+            {"x-admin-token": ADMIN_TOKEN},
+        ),
+        None,
+    )
+
+
+def _record_dynamodb_calls() -> list:
+    """Operaciones enviadas a DynamoDB (para comprobar que no hay UpdateItem)."""
+    calls = []
+    # before-parameter-build se emite antes de que el Stubber responda (este lo
+    # hace en before-call y corta la cadena de eventos).
+    handler._table().meta.client.meta.events.register(
+        "before-parameter-build.dynamodb.*",
+        lambda model, **kwargs: calls.append(model.name),
+    )
+    return calls
+
+
+def _stub_sg_lab(ec2_stub) -> None:
+    ec2_stub.add_response(
+        "describe_security_groups",
+        {
+            "SecurityGroups": [
+                {
+                    "GroupId": GROUP_ID,
+                    "GroupName": "lab",
+                    "Tags": [{"Key": "secops-lab", "Value": "true"}],
+                }
+            ]
+        },
+        {"GroupIds": [GROUP_ID]},
+    )
+
+
+def _assert_denied(response, calls) -> None:
+    assert response["statusCode"] == 502
+    assert body(response) == DENIED_RESPONSE
+    # Ni ARN, ni cuenta, ni el mensaje original de AWS en la respuesta.
+    assert "arn:" not in response["body"]
+    assert FAKE_ACCOUNT not in response["body"]
+    assert "not authorized" not in response["body"]
+    # El incidente sigue ANALYZED: no hubo ninguna escritura de estado.
+    assert "UpdateItem" not in calls
+    assert calls.count("PutItem") == 1  # solo la auditoria
+
+
+@pytest.mark.parametrize("code", ["AccessDenied", "AccessDeniedException"])
+def test_s3_access_denied_devuelve_502_con_aviso_y_audita(
+    stub, ssm_stub, s3_stub, monkeypatch, code
+):
+    """Bucket etiquetado pero sin ABAC (o sin permiso IAM): AWS deniega
+    PutPublicAccessBlock. 502 con aviso fijo, incidente ANALYZED y auditoria
+    ERROR/ejecucion_fallida con solo el codigo de error."""
+    monkeypatch.setattr(handler, "_now_iso", lambda: DECIDED_AT)
+    calls = _record_dynamodb_calls()
+    _stub_token(ssm_stub)
+    s3_stub.add_response(
+        "get_bucket_tagging",
+        {"TagSet": [{"Key": "secops-lab", "Value": "true"}]},
+        {"Bucket": BUCKET},
+    )
+    s3_stub.add_client_error(
+        "put_public_access_block",
+        service_error_code=code,
+        service_message=DENIED_AWS_MESSAGE,
+        http_status_code=403,
+    )
+    audit = audit_item(
+        "APPROVE", "admin", "real", "ERROR", "", reason="ejecucion_fallida",
+        aws_error_code=code,
+    )
+    stub_get_incident(stub, analyzed_incident("bucket-publico"))
+    # El Stubber valida el Item exacto: la auditoria no lleva el mensaje de AWS.
+    stub.add_response("put_item", {}, {"TableName": TABLE_NAME, "Item": audit})
+
+    response = _approve_real()
+
+    _assert_denied(response, calls)
+
+
+@pytest.mark.parametrize("code", ["AccessDenied", "UnauthorizedOperation"])
+def test_sg_access_denied_devuelve_502_con_aviso_y_audita(
+    stub, ssm_stub, ec2_stub, monkeypatch, code
+):
+    """EC2 deniega RevokeSecurityGroupIngress (EC2 suele responder
+    UnauthorizedOperation): mismo tratamiento que en S3."""
+    monkeypatch.setattr(handler, "_now_iso", lambda: DECIDED_AT)
+    calls = _record_dynamodb_calls()
+    _stub_token(ssm_stub)
+    _stub_sg_lab(ec2_stub)
+    ec2_stub.add_client_error(
+        "revoke_security_group_ingress",
+        service_error_code=code,
+        service_message=DENIED_AWS_MESSAGE.replace(
+            "s3:PutBucketPublicAccessBlock", "ec2:RevokeSecurityGroupIngress"
+        ),
+        http_status_code=403,
+    )
+    audit = audit_item(
+        "APPROVE", "admin", "real", "ERROR", "", reason="ejecucion_fallida",
+        aws_error_code=code,
+    )
+    stub_get_incident(stub, analyzed_incident())
+    stub.add_response("put_item", {}, {"TableName": TABLE_NAME, "Item": audit})
+
+    response = _approve_real()
+
+    _assert_denied(response, calls)
+
+
+def test_otro_client_error_502_generico_sin_detalles(stub, ssm_stub, s3_stub, monkeypatch):
+    """Un ClientError que no es de denegacion: 502 con el mensaje generico,
+    sin el mensaje de AWS, y auditoria con el codigo."""
+    monkeypatch.setattr(handler, "_now_iso", lambda: DECIDED_AT)
+    calls = _record_dynamodb_calls()
+    _stub_token(ssm_stub)
+    s3_stub.add_response(
+        "get_bucket_tagging",
+        {"TagSet": [{"Key": "secops-lab", "Value": "true"}]},
+        {"Bucket": BUCKET},
+    )
+    s3_stub.add_client_error(
+        "put_public_access_block",
+        service_error_code="ServiceUnavailable",
+        service_message=f"Fallo interno en arn:aws:s3:::{BUCKET} de {FAKE_ACCOUNT}",
+        http_status_code=503,
+    )
+    audit = audit_item(
+        "APPROVE", "admin", "real", "ERROR", "", reason="ejecucion_fallida",
+        aws_error_code="ServiceUnavailable",
+    )
+    stub_get_incident(stub, analyzed_incident("bucket-publico"))
+    stub.add_response("put_item", {}, {"TableName": TABLE_NAME, "Item": audit})
+
+    response = _approve_real()
+
+    assert response["statusCode"] == 502
+    assert body(response) == {"error": "Error interno"}
+    assert "arn:" not in response["body"]
+    assert FAKE_ACCOUNT not in response["body"]
+    assert "UpdateItem" not in calls
+
+
+def test_codigo_de_error_con_forma_rara_no_pasa_a_la_auditoria(
+    stub, ssm_stub, ec2_stub, monkeypatch
+):
+    """Si el codigo de AWS no tiene forma de codigo, se audita "Desconocido"."""
+    monkeypatch.setattr(handler, "_now_iso", lambda: DECIDED_AT)
+    _stub_token(ssm_stub)
+    _stub_sg_lab(ec2_stub)
+    ec2_stub.add_client_error(
+        "revoke_security_group_ingress",
+        service_error_code=f"arn:aws:iam::{FAKE_ACCOUNT}:role/x",
+        http_status_code=400,
+    )
+    audit = audit_item(
+        "APPROVE", "admin", "real", "ERROR", "", reason="ejecucion_fallida",
+        aws_error_code="Desconocido",
+    )
+    stub_get_incident(stub, analyzed_incident())
+    stub.add_response("put_item", {}, {"TableName": TABLE_NAME, "Item": audit})
+
+    response = _approve_real()
 
     assert response["statusCode"] == 502
     assert body(response) == {"error": "Error interno"}

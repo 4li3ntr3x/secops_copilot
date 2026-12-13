@@ -42,8 +42,21 @@ Modo real, en este orden; cada denegacion responde 403 y queda **auditada**:
    - `sg-ssh-abierto` → `ec2:RevokeSecurityGroupIngress` (quita la regla)
    - `bucket-publico` → `s3:PutPublicAccessBlock` (reactiva el bloqueo)
 
-Si la accion falla, el incidente **sigue en ANALYZED** para reintentar, se
-audita `result: ERROR` y la respuesta es 502.
+Si la accion falla con un error de AWS (`ClientError`), el incidente **sigue
+en ANALYZED** para reintentar, se audita `result: ERROR` con
+`reason: ejecucion_fallida` y `aws_error_code` (solo el codigo de AWS, p. ej.
+`AccessDenied`), y la respuesta es **502**:
+
+- `AccessDenied`, `AccessDeniedException` o `UnauthorizedOperation` →
+  `{"error": "AWS denegó la remediación real. Revisa la etiqueta secops-lab y, en buckets, ABAC activado."}`.
+  En S3 la causa habitual es un bucket sin ABAC: la politica IAM condiciona
+  por `aws:ResourceTag/secops-lab` y S3 no evalua esa condicion sin ABAC, asi
+  que aplica la denegacion por defecto (ver README).
+- Cualquier otro `ClientError` → `{"error": "Error interno"}`.
+
+El mensaje original de AWS (con ARNs e IDs de cuenta) nunca llega a la
+respuesta ni a la auditoria; solo va al log. Un `aws_error_code` sin forma de
+codigo se audita como `Desconocido`.
 
 ### Auditoria
 
@@ -55,10 +68,12 @@ hora en `at` (el contenido de `sk` sin el prefijo `AUDIT#`):
 {"action": "APPROVE", "by": "demo o admin", "mode": "simulated o real",
  "result": "APPROVED_SIMULATED | APPROVED_EXECUTED | REJECTED | DENIED | ERROR",
  "reason": "token_invalido | modo_no_permitido | recurso_sin_etiqueta | datos_invalidos | ejecucion_fallida",
+ "aws_error_code": "AccessDenied",
  "note": "", "at": "2026-12-12T12:00:00Z"}
 ```
 
-`reason` solo aparece en denegaciones y fallos; `by` es `admin` cuando el token
+`reason` solo aparece en denegaciones y fallos; `aws_error_code` solo en
+`result: ERROR` (fallo de la accion real); `by` es `admin` cuando el token
 es valido y `demo` en el resto. El token presentado nunca se guarda.
 
 ### Params sustituidos en el demo (hito 3)
@@ -105,7 +120,7 @@ solo va al log. Un cuerpo que no es JSON valido responde 400.
 `decision`, una vez decidida: `{"by": "demo o admin", "at": "", "mode": "", "note": ""}`.
 
 `audit` es una lista de entradas sin las claves internas `pk`/`sk`:
-`{"action", "by", "mode", "result", "note", "at", "reason"?}`.
+`{"action", "by", "mode", "result", "note", "at", "reason"?, "aws_error_code"?}`.
 
 El `event.time` de un incidente creado por la API es la hora actual (UTC), no
 la fecha fija del fichero de escenarios.

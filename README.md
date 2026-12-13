@@ -106,6 +106,14 @@ aws ssm put-parameter --name /secops-copilot/admin-token --type SecureString \
   --value "$(openssl rand -hex 32)" --region eu-north-1
 ```
 
+**Recursos de laboratorio para la remediación real.** El security group solo necesita la etiqueta `secops-lab=true`. El bucket necesita la etiqueta `secops-lab=true` **y tener ABAC activado**:
+
+```bash
+aws s3api put-bucket-abac --bucket <bucket> --abac-status Status=Enabled
+```
+
+La política IAM condiciona `s3:PutBucketPublicAccessBlock` con `aws:ResourceTag/secops-lab`, y S3 no evalúa esa condición sobre buckets sin ABAC: sin él, AWS devuelve `AccessDenied` (denegación por defecto; el control funciona como está diseñado) y la API responde 502 con un aviso para revisar la etiqueta y ABAC.
+
 El modelo y las tarifas se pueden cambiar sin tocar el código:
 `cdk deploy -c model_id=... -c price_in_per_m=... -c price_out_per_m=...`
 (por defecto `eu.amazon.nova-2-lite-v1:0`, 0,30 y 2,50 USD por millón de tokens de entrada y salida).
