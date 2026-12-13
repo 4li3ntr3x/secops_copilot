@@ -25,6 +25,16 @@ SecOps Copilot convierte cada evento de riesgo en un **incidente explicado y acc
 4. **Propone y espera**: una persona aprueba (simulado o real) o rechaza.
 5. **Actúa y audita**: la corrección real solo se ejecuta con token de administrador, sobre recursos etiquetados `secops-lab=true`, y cada decisión queda en una tabla de auditoría.
 
+## Capturas
+
+Capturas con datos sintéticos de la previsualización local.
+
+| | Escritorio | Móvil |
+|---|---|---|
+| **Listado** | <img src="docs/img/listado-escritorio.png" width="420" alt="Listado de incidentes en escritorio: contadores por severidad y tarjetas con estado, origen CloudTrail o Demo y severidad; las CRITICAL y HIGH abiertas con borde rojo y sirena"> | <img src="docs/img/listado-movil.png" width="160" alt="Listado de incidentes en móvil: contadores en dos columnas y tarjetas apiladas con estado, origen y severidad"> |
+| **Detalle CRITICAL** | <img src="docs/img/detalle-critical-escritorio.png" width="420" alt="Detalle de un incidente CRITICAL en escritorio: security group con SSH abierto, informe de Bedrock con puntuación 95 y barra de 10 bloques, técnica MITRE y remediación propuesta"> | <img src="docs/img/detalle-critical-movil.png" width="160" alt="Detalle del mismo incidente CRITICAL en móvil, con los campos en una columna"> |
+| **Auditoría** | <img src="docs/img/detalle-auditoria-escritorio.png" width="420" alt="Auditoría de un incidente HIGH aprobado en real, en escritorio: un intento denegado por token inválido (candado), una ejecución fallida y la aprobación ejecutada (escudo)"> | <img src="docs/img/detalle-auditoria-movil.png" width="160" alt="La misma auditoría en móvil: entradas denegada, con error y aprobada"> |
+
 ## Arquitectura
 
 ```mermaid
