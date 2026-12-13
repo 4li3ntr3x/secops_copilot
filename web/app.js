@@ -43,7 +43,48 @@ function etiquetaOrigen(source) {
   const origen = origenDe(source);
   const etiqueta = nodo("span", origen.clase, origen.texto);
   etiqueta.title = "Origen: " + origen.texto;
+  if (origen === ORIGENES.cloudtrail) {
+    anteponerIcono(etiqueta, "nube");
+  }
   return etiqueta;
+}
+
+// --- Presentacion pixel art (graficos.js) -------------------------------------
+// Solo decoracion: si graficos.js no carga, la pagina funciona igual y sin
+// iconos. Los iconos son aria-hidden; el texto sigue siempre al lado.
+
+function hayGraficos() {
+  return typeof Graficos !== "undefined";
+}
+
+function icono(nombre) {
+  return hayGraficos() && nombre ? Graficos.sprite(nombre) : null;
+}
+
+function agregarIcono(contenedor, nombre) {
+  const elemento = icono(nombre);
+  if (elemento) {
+    contenedor.appendChild(elemento);
+  }
+}
+
+function anteponerIcono(contenedor, nombre) {
+  const elemento = icono(nombre);
+  if (elemento) {
+    contenedor.insertBefore(elemento, contenedor.firstChild);
+  }
+}
+
+function iconoDeSeveridad(severidad) {
+  return hayGraficos() ? Graficos.spriteDeSeveridad(severidad) : null;
+}
+
+function iconoDeEstado(estado) {
+  return hayGraficos() ? Graficos.spriteDeEstado(estado) : null;
+}
+
+function esAlertaActiva(severidad, estado) {
+  return hayGraficos() && Graficos.esAlertaActiva(severidad, estado);
 }
 
 function $(id) {
@@ -151,6 +192,9 @@ async function cargarLista() {
   const lista = $("lista");
   lista.textContent = "";
   const incidentes = Array.isArray(datos.incidents) ? datos.incidents : [];
+  if (hayGraficos()) {
+    Graficos.pintarContadores($("contadores"), incidentes);
+  }
   if (!incidentes.length) {
     lista.appendChild(nodo("li", "vacio", "Sin incidentes todavia"));
     return;
@@ -162,10 +206,17 @@ async function cargarLista() {
     boton.appendChild(nodo("span", "clave", String(incidente.id)));
     boton.appendChild(nodo("span", "estado", String(incidente.status)));
     boton.appendChild(etiquetaOrigen(incidente.source));
+    anteponerIcono(boton.querySelector(".estado"), iconoDeEstado(incidente.status));
     boton.appendChild(nodo("span", "escenario", String(incidente.scenario)));
     const reporte = incidente.report || {};
     if (reporte.severity) {
-      boton.appendChild(
+      if (esAlertaActiva(reporte.severity, incidente.status)) {
+        boton.classList.add("alerta-alta");
+      }
+      const grupo = nodo("span", "grupo-icono");
+      agregarIcono(grupo, iconoDeSeveridad(reporte.severity));
+      boton.appendChild(grupo);
+      grupo.appendChild(
         nodo("span", "severidad severidad-" + String(reporte.severity).toLowerCase(), String(reporte.severity))
       );
     }
@@ -184,6 +235,7 @@ function agregarCampo(contenedor, etiqueta, valor) {
   fila.appendChild(nodo("span", "etiqueta", etiqueta));
   fila.appendChild(nodo("span", "valor", valor));
   contenedor.appendChild(fila);
+  return fila;
 }
 
 // Enlace a la tecnica MITRE: solo https y nunca interpretando el valor como
@@ -232,7 +284,9 @@ function agregarAuditoria(contenedor, auditoria) {
     if (entrada.note) {
       texto += " · " + String(entrada.note);
     }
-    lista.appendChild(nodo("li", null, texto));
+    const linea = nodo("li", null, texto);
+    anteponerIcono(linea, iconoDeEstado(entrada.result));
+    lista.appendChild(linea);
   }
   contenedor.appendChild(lista);
 }
@@ -274,7 +328,8 @@ function renderDetalle(incidente) {
   const contenedor = $("detalle");
   contenedor.textContent = "";
   contenedor.appendChild(nodo("h3", null, "Incidente " + String(incidente.id)));
-  agregarCampo(contenedor, "Estado", String(incidente.status));
+  const filaEstado = agregarCampo(contenedor, "Estado", String(incidente.status));
+  anteponerIcono(filaEstado.lastChild, iconoDeEstado(incidente.status));
   agregarCampo(contenedor, "Escenario", String(incidente.scenario));
   const filaOrigen = nodo("div", "campo");
   filaOrigen.appendChild(nodo("span", "etiqueta", "Origen"));
@@ -296,11 +351,22 @@ function renderDetalle(incidente) {
   }
 
   const reporte = incidente.report;
+  contenedor.classList.toggle(
+    "alerta-alta",
+    Boolean(reporte && esAlertaActiva(reporte.severity, incidente.status))
+  );
   if (reporte && reporte.severity) {
-    contenedor.appendChild(nodo("h3", null, "Informe"));
-    agregarCampo(contenedor, "Severidad", String(reporte.severity));
+    const titulo = nodo("h3", null, "Informe");
+    anteponerIcono(titulo, "robot");
+    titulo.appendChild(nodo("span", "nota-bedrock", "analisis con Bedrock"));
+    contenedor.appendChild(titulo);
+    const filaSeveridad = agregarCampo(contenedor, "Severidad", String(reporte.severity));
+    anteponerIcono(filaSeveridad.lastChild, iconoDeSeveridad(reporte.severity));
     agregarCampo(contenedor, "Resumen", String(reporte.summary || ""));
-    agregarCampo(contenedor, "Puntuacion", String(reporte.score));
+    const filaPuntuacion = agregarCampo(contenedor, "Puntuacion", String(reporte.score));
+    if (hayGraficos()) {
+      filaPuntuacion.appendChild(Graficos.barraVida(reporte.score, reporte.severity));
+    }
     agregarMitre(contenedor, reporte.mitre);
     const remediacion = reporte.remediation || {};
     if (remediacion.command) {

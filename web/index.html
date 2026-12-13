@@ -21,6 +21,11 @@
   <main>
     <p id="mensaje" class="mensaje" role="status"></p>
 
+    <section class="resumen" aria-labelledby="resumen-titulo">
+      <h2 id="resumen-titulo">Incidentes por severidad</h2>
+      <ul id="contadores" class="contadores"></ul>
+    </section>
+
     <section>
       <h2>Crear incidente</h2>
       <p class="nota">Tres escenarios sinteticos. Con el modo admin activo
@@ -53,6 +58,7 @@
 
   <!-- Sin scripts en linea ni manejadores inline: la CSP solo permite
        script-src 'self'. -->
+  <script src="graficos.js"></script>
   <script src="app.js"></script>
 </body>
 </html>
