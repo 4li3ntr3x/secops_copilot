@@ -224,7 +224,7 @@ PARES_DE_CONTRASTE = [
     ("verde", "noche", "mensaje correcto"),
     ("rojo", "noche", "mensaje de error"),
     ("rojo", "panel", "contador CRITICAL/HIGH"),
-    ("amarillo", "panel", "contador MEDIUM"),
+    ("amarillo", "panel", "contador MEDIUM y nota de decision no disponible"),
     ("verde", "panel", "contador LOW"),
     ("noche", "rojo", "etiqueta CRITICAL/HIGH y boton real activo"),
     ("noche", "amarillo", "etiqueta MEDIUM"),
@@ -379,3 +379,67 @@ def test_contadores_y_barra_de_vida_con_node():
     assert resultado["alerta"] == [True, True, False, False, False]
     assert resultado["estados"] == ["escudo", "escudo", "candado", "candado", None]
 
+
+
+@pytest.mark.skipif(_NODE is None, reason="node no disponible")
+def test_desplazamiento_al_detalle_y_nota_de_decision_con_node():
+    """planDesplazamiento y notaSinDecision son puras: se prueban con Node."""
+    programa = (
+        "const g = require(process.argv[1]);"
+        "console.log(JSON.stringify({"
+        # Movil: el titulo del detalle queda por debajo de la ventana.
+        " debajo: g.planDesplazamiento({top: 1500, bottom: 1530}, 800, 16, false),"
+        " debajoReducido: g.planDesplazamiento({top: 1500, bottom: 1530}, 800, 16, true),"
+        # Escritorio: el titulo ya se ve arriba -> sin salto.
+        " visible: g.planDesplazamiento({top: 200, bottom: 230}, 800, 16, false),"
+        # Asoma solo por abajo (movil, detalle bajo el listado) -> si se desplaza.
+        " asoma: g.planDesplazamiento({top: 740, bottom: 770}, 800, 16, false),"
+        # Tapado por una cabecera fija de 60 px -> si se desplaza.
+        " tapado: g.planDesplazamiento({top: 40, bottom: 70}, 800, 60, false),"
+        " encima: g.planDesplazamiento({top: -300, bottom: -270}, 800, 0, false),"
+        " sinCaja: g.planDesplazamiento(null, 800, 0, false),"
+        " sinVentana: g.planDesplazamiento({top: 1, bottom: 2}, 0, 0, false),"
+        " notas: ['ANALYZED', 'APPROVED_SIMULATED', 'REJECTED', 'NEW', 'FAILED', null]"
+        "        .map(g.notaSinDecision)"
+        "}));"
+    )
+    salida = subprocess.run(
+        [_NODE, "-e", programa, str(WEB_DIR / "graficos.js")],
+        capture_output=True, text=True, check=True, timeout=30,
+    )
+    resultado = json.loads(salida.stdout)
+    assert resultado["debajo"] == {"block": "start", "behavior": "smooth"}
+    assert resultado["debajoReducido"] == {"block": "start", "behavior": "auto"}
+    assert resultado["visible"] is None
+    assert resultado["asoma"] == {"block": "start", "behavior": "smooth"}
+    assert resultado["tapado"] == {"block": "start", "behavior": "smooth"}
+    assert resultado["encima"] == {"block": "start", "behavior": "smooth"}
+    assert resultado["sinCaja"] is None
+    assert resultado["sinVentana"] is None
+    assert resultado["notas"] == [
+        "",
+        "Este incidente ya no admite decisión (estado: APPROVED_SIMULATED)",
+        "Este incidente ya no admite decisión (estado: REJECTED)",
+        "Este incidente no admite decisión (estado: NEW)",
+        "Este incidente no admite decisión (estado: FAILED)",
+        "Este incidente no admite decisión (estado: desconocido)",
+    ]
+
+
+def test_scroll_al_detalle_accesible_y_solo_desde_el_listado():
+    app = (WEB_DIR / "app.js").read_text(encoding="utf-8")
+    css = _css()
+    assert "prefers-reduced-motion: reduce" in app
+    assert "panel.scrollIntoView(plan)" in app
+    assert "focus({ preventScroll: true })" in app
+    assert "tituloDetalle.tabIndex = -1" in app
+    # Solo se desplaza al pinchar en el listado: una decision no vuelve a
+    # desplazar la vista.
+    assert app.count("llevarAlDetalle();") == 1
+    decidir = app[app.index("async function decidir"):app.index("// --- Modo admin")]
+    assert "llevarAlDetalle" not in decidir and "scrollIntoView" not in decidir
+    # Nota con region viva y solo texto.
+    assert 'nota.setAttribute("aria-live", "polite")' in app
+    assert "nota.textContent = texto" in app
+    assert re.search(r"\.detalle\s*\{[^}]*scroll-margin-top:", css)
+    assert ".detalle-titulo:focus" in css

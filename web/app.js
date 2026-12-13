@@ -221,7 +221,11 @@ async function cargarLista() {
       );
     }
     boton.addEventListener("click", function () {
-      abrirDetalle(incidente.id);
+      abrirDetalle(incidente.id).then(function (abierto) {
+        if (abierto) {
+          llevarAlDetalle();
+        }
+      });
     });
     item.appendChild(boton);
     lista.appendChild(item);
@@ -321,13 +325,28 @@ function agregarAcciones(contenedor, incidente) {
     acciones.appendChild(real);
   }
 
+  // Presentacion: si no se puede decidir, se explica junto a los botones.
+  // La region se inserta vacia y se rellena en el siguiente fotograma para
+  // que los lectores de pantalla la anuncien.
+  if (!analizado && hayGraficos()) {
+    const nota = nodo("p", "nota-decision");
+    nota.setAttribute("aria-live", "polite");
+    acciones.appendChild(nota);
+    const texto = Graficos.notaSinDecision(incidente.status);
+    window.requestAnimationFrame(function () {
+      nota.textContent = texto;
+    });
+  }
+
   contenedor.appendChild(acciones);
 }
 
 function renderDetalle(incidente) {
   const contenedor = $("detalle");
   contenedor.textContent = "";
-  contenedor.appendChild(nodo("h3", null, "Incidente " + String(incidente.id)));
+  const tituloDetalle = nodo("h3", "detalle-titulo", "Incidente " + String(incidente.id));
+  tituloDetalle.tabIndex = -1;
+  contenedor.appendChild(tituloDetalle);
   const filaEstado = agregarCampo(contenedor, "Estado", String(incidente.status));
   anteponerIcono(filaEstado.lastChild, iconoDeEstado(incidente.status));
   agregarCampo(contenedor, "Escenario", String(incidente.scenario));
@@ -405,9 +424,41 @@ async function abrirDetalle(id) {
     const incidente = await api("/api/incidents/" + encodeURIComponent(id));
     incidenteActual = incidente;
     renderDetalle(incidente);
+    return true;
   } catch (error) {
     mensaje(error.message, true);
+    return false;
   }
+}
+
+// --- Desplazamiento al detalle (solo presentacion) ----------------------------
+
+function enfocarTituloDetalle() {
+  const titulo = $("detalle").querySelector(".detalle-titulo");
+  if (titulo) {
+    titulo.focus({ preventScroll: true });
+  }
+}
+
+// Lleva la vista al detalle recien abierto (en movil esta debajo del listado)
+// y mueve el foco a su titulo. Si el titulo ya se ve, no desplaza.
+function llevarAlDetalle() {
+  const panel = $("detalle");
+  const titulo = panel.querySelector(".detalle-titulo");
+  if (!titulo) {
+    return;
+  }
+  const reducir = Boolean(
+    window.matchMedia && window.matchMedia("(prefers-reduced-motion: reduce)").matches
+  );
+  const margen = parseFloat(window.getComputedStyle(panel).scrollMarginTop) || 0;
+  const plan = hayGraficos()
+    ? Graficos.planDesplazamiento(titulo.getBoundingClientRect(), window.innerHeight, margen, reducir)
+    : { block: "start", behavior: reducir ? "auto" : "smooth" };
+  if (plan) {
+    panel.scrollIntoView(plan);
+  }
+  enfocarTituloDetalle();
 }
 
 // --- Decisiones --------------------------------------------------------------
@@ -421,6 +472,9 @@ async function decidir(accion, cuerpo) {
     return;
   }
   mensaje("Enviando decision...");
+  // Presentacion: si el foco estaba en el detalle (el boton pulsado), vuelve a
+  // su titulo tras repintarlo, sin desplazar la vista.
+  const focoEnDetalle = $("detalle").contains(document.activeElement);
   try {
     await api(
       "/api/incidents/" + encodeURIComponent(incidenteActual.id) + "/" + accion,
@@ -428,6 +482,9 @@ async function decidir(accion, cuerpo) {
     );
     mensaje("Decision registrada");
     await abrirDetalle(incidenteActual.id);
+    if (focoEnDetalle) {
+      enfocarTituloDetalle();
+    }
     await cargarLista();
   } catch (error) {
     mensaje(error.message, true);

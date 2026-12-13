@@ -332,6 +332,45 @@
     return barra;
   }
 
+  // --- Desplazamiento al detalle y nota de decision (funciones puras) -------
+
+  // Decide si hay que desplazar la vista hasta el detalle. "caja" es el
+  // rectangulo del titulo del detalle; si ya se ve en la mitad superior de la
+  // ventana (respetando el margen de una cabecera fija) no se mueve nada, para
+  // no dar saltos. Si asoma solo por abajo, si se desplaza: el contenido del
+  // detalle quedaria fuera de la vista.
+  const ZONA_VISIBLE = 0.5;
+
+  function planDesplazamiento(caja, alturaVentana, margen, reducirMovimiento) {
+    if (!caja || !(Number(alturaVentana) > 0)) {
+      return null;
+    }
+    const arriba = Number(caja.top);
+    const abajo = Number(caja.bottom);
+    if (!isFinite(arriba) || !isFinite(abajo)) {
+      return null;
+    }
+    const margenArriba = Math.max(0, Number(margen) || 0);
+    if (arriba >= margenArriba && abajo <= Number(alturaVentana) * ZONA_VISIBLE) {
+      return null;
+    }
+    return { block: "start", behavior: reducirMovimiento ? "auto" : "smooth" };
+  }
+
+  // Texto junto a los botones de decision cuando estan deshabilitados.
+  // Vacio si el incidente admite decision (ANALYZED).
+  function notaSinDecision(estado) {
+    const valor = String(estado || "");
+    if (valor === "ANALYZED") {
+      return "";
+    }
+    const mostrado = valor || "desconocido";
+    if (estaCerrado(valor)) {
+      return "Este incidente ya no admite decisión (estado: " + mostrado + ")";
+    }
+    return "Este incidente no admite decisión (estado: " + mostrado + ")";
+  }
+
   const api = {
     SEVERIDADES: SEVERIDADES,
     BLOQUES_VIDA: BLOQUES_VIDA,
@@ -346,6 +385,8 @@
     sprite: sprite,
     pintarContadores: pintarContadores,
     barraVida: barraVida,
+    planDesplazamiento: planDesplazamiento,
+    notaSinDecision: notaSinDecision,
   };
 
   if (typeof module !== "undefined" && module.exports) {

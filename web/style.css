@@ -17,6 +17,8 @@
 }
 
 :root {
+  /* La cabecera no es fija: 0px. Si se fija, pon aqui su altura. */
+  --alto-cabecera-fija: 0px;
   --noche: #0b1026;
   --panel: #151c3b;
   --borde: #4a5aa8;
@@ -489,6 +491,28 @@ input:disabled {
   background: var(--panel);
   padding: 1.1rem 1.35rem;
   margin: 0.75rem var(--px) 0;
+  /* Al desplazar hasta el detalle, deja sitio a una cabecera fija (si la
+     hubiera) y un respiro arriba. */
+  scroll-margin-top: calc(var(--alto-cabecera-fija) + 1rem);
+}
+
+/* El titulo recibe el foco por script (tabindex="-1") al abrir un detalle. */
+.detalle-titulo:focus {
+  outline: 3px dashed var(--amarillo);
+  outline-offset: 4px;
+}
+
+/* Nota junto a los botones cuando el incidente no admite decision. */
+.nota-decision {
+  flex-basis: 100%;
+  margin: 0.25rem 0 0;
+  color: var(--amarillo);
+  font-family: var(--mono);
+  font-size: 0.95rem;
+}
+
+.nota-decision:empty {
+  display: none;
 }
 
 /* Barra de vida segmentada (10 bloques) para el score. */
