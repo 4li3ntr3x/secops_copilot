@@ -43,7 +43,48 @@ function etiquetaOrigen(source) {
   const origen = origenDe(source);
   const etiqueta = nodo("span", origen.clase, origen.texto);
   etiqueta.title = "Origen: " + origen.texto;
+  if (origen === ORIGENES.cloudtrail) {
+    anteponerIcono(etiqueta, "nube");
+  }
   return etiqueta;
+}
+
+// --- Presentacion pixel art (graficos.js) -------------------------------------
+// Solo decoracion: si graficos.js no carga, la pagina funciona igual y sin
+// iconos. Los iconos son aria-hidden; el texto sigue siempre al lado.
+
+function hayGraficos() {
+  return typeof Graficos !== "undefined";
+}
+
+function icono(nombre) {
+  return hayGraficos() && nombre ? Graficos.sprite(nombre) : null;
+}
+
+function agregarIcono(contenedor, nombre) {
+  const elemento = icono(nombre);
+  if (elemento) {
+    contenedor.appendChild(elemento);
+  }
+}
+
+function anteponerIcono(contenedor, nombre) {
+  const elemento = icono(nombre);
+  if (elemento) {
+    contenedor.insertBefore(elemento, contenedor.firstChild);
+  }
+}
+
+function iconoDeSeveridad(severidad) {
+  return hayGraficos() ? Graficos.spriteDeSeveridad(severidad) : null;
+}
+
+function iconoDeEstado(estado) {
+  return hayGraficos() ? Graficos.spriteDeEstado(estado) : null;
+}
+
+function esAlertaActiva(severidad, estado) {
+  return hayGraficos() && Graficos.esAlertaActiva(severidad, estado);
 }
 
 function $(id) {
@@ -151,6 +192,9 @@ async function cargarLista() {
   const lista = $("lista");
   lista.textContent = "";
   const incidentes = Array.isArray(datos.incidents) ? datos.incidents : [];
+  if (hayGraficos()) {
+    Graficos.pintarContadores($("contadores"), incidentes);
+  }
   if (!incidentes.length) {
     lista.appendChild(nodo("li", "vacio", "Sin incidentes todavia"));
     return;
@@ -162,15 +206,26 @@ async function cargarLista() {
     boton.appendChild(nodo("span", "clave", String(incidente.id)));
     boton.appendChild(nodo("span", "estado", String(incidente.status)));
     boton.appendChild(etiquetaOrigen(incidente.source));
+    anteponerIcono(boton.querySelector(".estado"), iconoDeEstado(incidente.status));
     boton.appendChild(nodo("span", "escenario", String(incidente.scenario)));
     const reporte = incidente.report || {};
     if (reporte.severity) {
-      boton.appendChild(
+      if (esAlertaActiva(reporte.severity, incidente.status)) {
+        boton.classList.add("alerta-alta");
+      }
+      const grupo = nodo("span", "grupo-icono");
+      agregarIcono(grupo, iconoDeSeveridad(reporte.severity));
+      boton.appendChild(grupo);
+      grupo.appendChild(
         nodo("span", "severidad severidad-" + String(reporte.severity).toLowerCase(), String(reporte.severity))
       );
     }
     boton.addEventListener("click", function () {
-      abrirDetalle(incidente.id);
+      abrirDetalle(incidente.id).then(function (abierto) {
+        if (abierto) {
+          llevarAlDetalle();
+        }
+      });
     });
     item.appendChild(boton);
     lista.appendChild(item);
@@ -184,6 +239,7 @@ function agregarCampo(contenedor, etiqueta, valor) {
   fila.appendChild(nodo("span", "etiqueta", etiqueta));
   fila.appendChild(nodo("span", "valor", valor));
   contenedor.appendChild(fila);
+  return fila;
 }
 
 // Enlace a la tecnica MITRE: solo https y nunca interpretando el valor como
@@ -232,7 +288,9 @@ function agregarAuditoria(contenedor, auditoria) {
     if (entrada.note) {
       texto += " · " + String(entrada.note);
     }
-    lista.appendChild(nodo("li", null, texto));
+    const linea = nodo("li", null, texto);
+    anteponerIcono(linea, iconoDeEstado(entrada.result));
+    lista.appendChild(linea);
   }
   contenedor.appendChild(lista);
 }
@@ -267,14 +325,30 @@ function agregarAcciones(contenedor, incidente) {
     acciones.appendChild(real);
   }
 
+  // Presentacion: si no se puede decidir, se explica junto a los botones.
+  // La region se inserta vacia y se rellena en el siguiente fotograma para
+  // que los lectores de pantalla la anuncien.
+  if (!analizado && hayGraficos()) {
+    const nota = nodo("p", "nota-decision");
+    nota.setAttribute("aria-live", "polite");
+    acciones.appendChild(nota);
+    const texto = Graficos.notaSinDecision(incidente.status);
+    window.requestAnimationFrame(function () {
+      nota.textContent = texto;
+    });
+  }
+
   contenedor.appendChild(acciones);
 }
 
 function renderDetalle(incidente) {
   const contenedor = $("detalle");
   contenedor.textContent = "";
-  contenedor.appendChild(nodo("h3", null, "Incidente " + String(incidente.id)));
-  agregarCampo(contenedor, "Estado", String(incidente.status));
+  const tituloDetalle = nodo("h3", "detalle-titulo", "Incidente " + String(incidente.id));
+  tituloDetalle.tabIndex = -1;
+  contenedor.appendChild(tituloDetalle);
+  const filaEstado = agregarCampo(contenedor, "Estado", String(incidente.status));
+  anteponerIcono(filaEstado.lastChild, iconoDeEstado(incidente.status));
   agregarCampo(contenedor, "Escenario", String(incidente.scenario));
   const filaOrigen = nodo("div", "campo");
   filaOrigen.appendChild(nodo("span", "etiqueta", "Origen"));
@@ -296,11 +370,22 @@ function renderDetalle(incidente) {
   }
 
   const reporte = incidente.report;
+  contenedor.classList.toggle(
+    "alerta-alta",
+    Boolean(reporte && esAlertaActiva(reporte.severity, incidente.status))
+  );
   if (reporte && reporte.severity) {
-    contenedor.appendChild(nodo("h3", null, "Informe"));
-    agregarCampo(contenedor, "Severidad", String(reporte.severity));
+    const titulo = nodo("h3", null, "Informe");
+    anteponerIcono(titulo, "robot");
+    titulo.appendChild(nodo("span", "nota-bedrock", "analisis con Bedrock"));
+    contenedor.appendChild(titulo);
+    const filaSeveridad = agregarCampo(contenedor, "Severidad", String(reporte.severity));
+    anteponerIcono(filaSeveridad.lastChild, iconoDeSeveridad(reporte.severity));
     agregarCampo(contenedor, "Resumen", String(reporte.summary || ""));
-    agregarCampo(contenedor, "Puntuacion", String(reporte.score));
+    const filaPuntuacion = agregarCampo(contenedor, "Puntuacion", String(reporte.score));
+    if (hayGraficos()) {
+      filaPuntuacion.appendChild(Graficos.barraVida(reporte.score, reporte.severity));
+    }
     agregarMitre(contenedor, reporte.mitre);
     const remediacion = reporte.remediation || {};
     if (remediacion.command) {
@@ -339,9 +424,41 @@ async function abrirDetalle(id) {
     const incidente = await api("/api/incidents/" + encodeURIComponent(id));
     incidenteActual = incidente;
     renderDetalle(incidente);
+    return true;
   } catch (error) {
     mensaje(error.message, true);
+    return false;
   }
+}
+
+// --- Desplazamiento al detalle (solo presentacion) ----------------------------
+
+function enfocarTituloDetalle() {
+  const titulo = $("detalle").querySelector(".detalle-titulo");
+  if (titulo) {
+    titulo.focus({ preventScroll: true });
+  }
+}
+
+// Lleva la vista al detalle recien abierto (en movil esta debajo del listado)
+// y mueve el foco a su titulo. Si el titulo ya se ve, no desplaza.
+function llevarAlDetalle() {
+  const panel = $("detalle");
+  const titulo = panel.querySelector(".detalle-titulo");
+  if (!titulo) {
+    return;
+  }
+  const reducir = Boolean(
+    window.matchMedia && window.matchMedia("(prefers-reduced-motion: reduce)").matches
+  );
+  const margen = parseFloat(window.getComputedStyle(panel).scrollMarginTop) || 0;
+  const plan = hayGraficos()
+    ? Graficos.planDesplazamiento(titulo.getBoundingClientRect(), window.innerHeight, margen, reducir)
+    : { block: "start", behavior: reducir ? "auto" : "smooth" };
+  if (plan) {
+    panel.scrollIntoView(plan);
+  }
+  enfocarTituloDetalle();
 }
 
 // --- Decisiones --------------------------------------------------------------
@@ -355,6 +472,9 @@ async function decidir(accion, cuerpo) {
     return;
   }
   mensaje("Enviando decision...");
+  // Presentacion: si el foco estaba en el detalle (el boton pulsado), vuelve a
+  // su titulo tras repintarlo, sin desplazar la vista.
+  const focoEnDetalle = $("detalle").contains(document.activeElement);
   try {
     await api(
       "/api/incidents/" + encodeURIComponent(incidenteActual.id) + "/" + accion,
@@ -362,6 +482,9 @@ async function decidir(accion, cuerpo) {
     );
     mensaje("Decision registrada");
     await abrirDetalle(incidenteActual.id);
+    if (focoEnDetalle) {
+      enfocarTituloDetalle();
+    }
     await cargarLista();
   } catch (error) {
     mensaje(error.message, true);

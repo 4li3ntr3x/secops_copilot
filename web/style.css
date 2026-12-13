@@ -1,14 +1,47 @@
-/* SecOps Copilot: estilos de la pagina unica (sin framework). */
+/* SecOps Copilot: estilo pixel art (sin framework ni recursos externos).
+
+   - Fuente pixel local (Press Start 2P, OFL, web/fonts/) solo en titulos,
+     botones y etiquetas; el texto largo va en monoespaciada del sistema.
+   - Paleta reducida de 12 colores: las 11 variables de :root y el negro de
+     las sombras duras.
+   - Sin border-radius: bordes escalonados con box-shadow y sombras sin blur.
+   - Toda animacion se desactiva con prefers-reduced-motion; sin animacion la
+     informacion sigue en el texto (severidad, estado, origen). */
+
+@font-face {
+  font-family: "Press Start 2P";
+  font-style: normal;
+  font-weight: 400;
+  font-display: swap;
+  src: url("fonts/press-start-2p-latin-400-normal.woff2") format("woff2");
+}
 
 :root {
-  --fondo: #0f1420;
-  --panel: #171e2e;
-  --borde: #2a3450;
-  --texto: #e6ebf5;
-  --apagado: #9aa7c0;
-  --acento: #4f8cff;
-  --ok: #3ecf8e;
-  --error: #ff6b6b;
+  /* La cabecera no es fija: 0px. Si se fija, pon aqui su altura. */
+  --alto-cabecera-fija: 0px;
+  --noche: #0b1026;
+  --panel: #151c3b;
+  --borde: #4a5aa8;
+  --texto: #e8ecff;
+  --apagado: #a9b4e0;
+  --cian: #5ec8ff;
+  --verde: #3ee08f;
+  --amarillo: #ffd23f;
+  --rojo: #ff4d6d;
+  --azul: #3d7bff;
+  --lila: #c9b6ff;
+  --sombra: #000000;
+
+  /* Alias que ya usaba la pagina. */
+  --fondo: var(--noche);
+  --acento: var(--cian);
+  --ok: var(--verde);
+  --error: var(--rojo);
+
+  --pixel: "Press Start 2P", ui-monospace, monospace;
+  --mono: ui-monospace, "Cascadia Mono", "DejaVu Sans Mono", Menlo, Consolas,
+    monospace;
+  --px: 4px;
 }
 
 * {
@@ -18,11 +51,69 @@
 body {
   margin: 0;
   padding: 0 1rem 3rem;
-  background: var(--fondo);
+  background-color: var(--noche);
+  /* Rejilla de puntos de fondo (pixel art), sin imagenes externas. */
+  background-image: radial-gradient(var(--panel) 1px, transparent 1px);
+  background-size: 16px 16px;
   color: var(--texto);
-  font-family: system-ui, -apple-system, "Segoe UI", sans-serif;
-  line-height: 1.5;
+  font-family: var(--mono);
+  font-size: 1rem;
+  line-height: 1.6;
 }
+
+svg,
+.icono {
+  image-rendering: pixelated;
+}
+
+/* --- Tipografia pixel: titulos, botones y etiquetas ------------------------ */
+
+h1,
+h2,
+h3,
+button,
+.severidad,
+.origen,
+.contador-nombre,
+.contador-numero {
+  font-family: var(--pixel);
+  font-weight: 400;
+  letter-spacing: 0.02em;
+}
+
+h1 {
+  font-size: 1.1rem;
+  margin: 0;
+  color: var(--cian);
+  text-shadow: 3px 3px 0 var(--sombra);
+}
+
+h2 {
+  font-size: 0.85rem;
+  margin: 2.2rem 0 1rem;
+  color: var(--amarillo);
+  text-shadow: 2px 2px 0 var(--sombra);
+}
+
+h3 {
+  font-size: 0.75rem;
+  margin: 1.4rem 0 0.7rem;
+  color: var(--cian);
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0.5rem;
+  /* El id del incidente es largo: se parte en movil en vez de desbordar. */
+  overflow-wrap: anywhere;
+}
+
+.nota-bedrock {
+  font-family: var(--mono);
+  font-size: 0.85rem;
+  color: var(--apagado);
+}
+
+/* --- Estructura ------------------------------------------------------------ */
 
 .cabecera {
   display: flex;
@@ -30,86 +121,138 @@ body {
   gap: 1rem;
   align-items: center;
   justify-content: space-between;
-  padding: 1rem 0;
-  border-bottom: 1px solid var(--borde);
-}
-
-h1 {
-  font-size: 1.4rem;
-  margin: 0;
-}
-
-h2 {
-  font-size: 1.1rem;
-  margin-top: 2rem;
-}
-
-h3 {
-  font-size: 1rem;
-  margin: 1.2rem 0 0.5rem;
+  padding: 1.25rem 0 1rem;
+  border-bottom: var(--px) solid var(--borde);
+  box-shadow: 0 var(--px) 0 0 var(--sombra);
 }
 
 .admin {
   display: flex;
   flex-wrap: wrap;
-  gap: 0.5rem;
+  gap: 0.6rem;
   align-items: center;
   font-size: 0.9rem;
 }
 
 main {
-  max-width: 60rem;
+  max-width: 62rem;
   margin: 0 auto;
 }
 
 .nota {
   color: var(--apagado);
-  font-size: 0.9rem;
+  font-size: 0.95rem;
 }
 
 .mensaje {
-  min-height: 1.4rem;
+  min-height: 1.6rem;
   margin: 1rem 0 0;
-  color: var(--ok);
+  color: var(--verde);
   font-size: 0.95rem;
 }
 
 .mensaje.error {
-  color: var(--error);
+  color: var(--rojo);
+}
+
+/* Borde escalonado: cuatro sombras desplazadas dejan las esquinas en hueco
+   (efecto pixel) y una quinta, sin blur, hace la sombra dura. */
+.detalle,
+.contador,
+.lista .incidente,
+button,
+input {
+  border: none;
+  border-radius: 0;
+  box-shadow:
+    0 calc(-1 * var(--px)) 0 0 var(--borde),
+    0 var(--px) 0 0 var(--borde),
+    calc(-1 * var(--px)) 0 0 0 var(--borde),
+    var(--px) 0 0 0 var(--borde),
+    calc(2 * var(--px)) calc(2 * var(--px)) 0 0 var(--sombra);
+}
+
+/* --- Botones con efecto de pulsacion --------------------------------------- */
+
+button {
+  background: var(--panel);
+  color: var(--texto);
+  padding: 0.75rem 0.95rem;
+  margin: var(--px);
+  font-size: 0.7rem;
+  line-height: 1.5;
+  cursor: pointer;
+}
+
+button:hover:not(:disabled) {
+  background: var(--borde);
+}
+
+button:active:not(:disabled) {
+  transform: translate(var(--px), var(--px));
+  box-shadow:
+    0 calc(-1 * var(--px)) 0 0 var(--cian),
+    0 var(--px) 0 0 var(--cian),
+    calc(-1 * var(--px)) 0 0 0 var(--cian),
+    var(--px) 0 0 0 var(--cian);
+}
+
+button:disabled {
+  color: var(--apagado);
+  cursor: not-allowed;
+  background: var(--noche);
+}
+
+/* Foco visible y grueso en todo lo interactivo. */
+button:focus-visible,
+input:focus-visible,
+a:focus-visible {
+  outline: 3px dashed var(--amarillo);
+  outline-offset: 6px;
 }
 
 .escenarios {
   display: flex;
   flex-wrap: wrap;
-  gap: 0.5rem;
-  margin: 0.5rem 0 1rem;
+  gap: 0.75rem;
+  margin: 0.75rem 0 1.25rem;
 }
 
-button {
-  background: var(--panel);
+/* --- Formularios ------------------------------------------------------------ */
+
+label {
+  color: var(--apagado);
+  font-size: 0.9rem;
+}
+
+input {
+  background: var(--noche);
   color: var(--texto);
-  border: 1px solid var(--borde);
-  border-radius: 6px;
-  padding: 0.5rem 0.9rem;
+  padding: 0.55rem 0.7rem;
+  margin: var(--px);
+  font-family: var(--mono);
   font-size: 0.95rem;
-  cursor: pointer;
+  min-width: 16rem;
 }
 
-button:hover:not(:disabled) {
-  border-color: var(--acento);
+input::placeholder {
+  color: var(--apagado);
 }
 
-button:disabled {
-  opacity: 0.45;
+input:disabled {
+  color: var(--apagado);
+  background: var(--panel);
   cursor: not-allowed;
 }
+
+/* --- Campos del detalle ----------------------------------------------------- */
 
 .campo {
   display: flex;
   flex-wrap: wrap;
   gap: 0.5rem;
-  margin: 0.35rem 0;
-  align-items: baseline;
+  margin: 0.45rem 0;
+  align-items: center;
 }
 
 .campo .etiqueta {
@@ -120,133 +263,309 @@ button:disabled {
 
 .campo .valor {
   word-break: break-word;
+  display: inline-flex;
+  align-items: center;
+  gap: 0.4rem;
 }
 
-label {
-  color: var(--apagado);
-  font-size: 0.9rem;
+/* --- Iconos pixel (decorativos) -------------------------------------------- */
+
+.icono {
+  display: inline-flex;
+  flex: none;
+  width: 16px;
+  height: 16px;
+  line-height: 1;
+  vertical-align: middle;
 }
 
-input {
-  background: var(--panel);
-  color: var(--texto);
-  border: 1px solid var(--borde);
-  border-radius: 6px;
-  padding: 0.45rem 0.6rem;
-  font-size: 0.95rem;
-  min-width: 16rem;
+.icono svg {
+  width: 16px;
+  height: 16px;
+  display: block;
 }
 
-input:disabled {
-  opacity: 0.5;
+.icono-emoji {
+  width: auto;
+  font-size: 14px;
 }
 
-.lista {
+/* La sirena alterna rojo/azul a saltos (steps), sin transiciones suaves,
+   solo en alertas abiertas; en el resto queda roja y quieta. */
+.alerta-alta .icono-sirena .px-alterna,
+.contador-activo .icono-sirena .px-alterna {
+  animation: sirena 0.8s steps(1, end) infinite;
+}
+
+@keyframes sirena {
+  0% {
+    fill: var(--rojo);
+  }
+  50% {
+    fill: var(--azul);
+  }
+}
+
+/* --- Resumen por severidad (contadores) ------------------------------------ */
+
+.contadores {
   list-style: none;
   margin: 0.5rem 0;
   padding: 0;
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(10rem, 1fr));
+  gap: 1rem;
+}
+
+.contador {
+  display: flex;
+  align-items: center;
+  gap: 0.6rem;
+  margin: var(--px);
+  padding: 0.75rem 0.85rem;
+  background: var(--panel);
+}
+
+.contador-nombre {
+  font-size: 0.65rem;
+  color: var(--texto);
+}
+
+.contador-numero {
+  margin-left: auto;
+  font-size: 1.1rem;
+  color: var(--texto);
+  text-shadow: 2px 2px 0 var(--sombra);
+}
+
+.contador-critical .contador-numero,
+.contador-high .contador-numero {
+  color: var(--rojo);
+}
+
+.contador-medium .contador-numero {
+  color: var(--amarillo);
+}
+
+.contador-low .contador-numero {
+  color: var(--verde);
+}
+
+/* --- Lista de incidentes ---------------------------------------------------- */
+
+.lista {
+  list-style: none;
+  margin: 0.75rem 0 1rem;
+  padding: 0;
   display: flex;
   flex-direction: column;
-  gap: 0.4rem;
+  gap: 1rem;
 }
 
 .lista .incidente {
   display: flex;
   flex-wrap: wrap;
-  gap: 0.75rem;
-  width: 100%;
+  gap: 0.6rem 0.8rem;
+  width: calc(100% - 3 * var(--px));
   text-align: left;
   align-items: center;
+  font-family: var(--mono);
+  font-size: 0.9rem;
 }
 
 .lista .clave {
-  font-family: ui-monospace, monospace;
+  font-family: var(--mono);
   font-size: 0.85rem;
+  color: var(--apagado);
 }
 
+/* Icono y texto no se separan al partir la linea (movil). */
+.grupo-icono,
 .estado {
-  color: var(--apagado);
-  font-size: 0.85rem;
+  display: inline-flex;
+  align-items: center;
+  gap: 0.35rem;
+  white-space: nowrap;
 }
 
+.estado,
 .escenario {
-  color: var(--apagado);
+  font-family: var(--mono);
+  color: var(--texto);
   font-size: 0.85rem;
 }
 
-/* Origen del incidente: etiquetas rellenas (distintas de las de severidad,
-   que solo llevan borde) con contraste de texto de al menos 4.5:1. */
+/* Etiquetas rellenas (origen y severidad) con contraste >= 4.5:1. */
+.origen,
+.severidad {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.35rem;
+  padding: 0.3rem 0.5rem;
+  font-size: 0.6rem;
+  line-height: 1.4;
+  box-shadow: 2px 2px 0 0 var(--sombra);
+}
+
 .origen {
-  padding: 0.05rem 0.55rem;
-  border-radius: 4px;
-  font-size: 0.8rem;
-  font-weight: 600;
-  border: 1px solid transparent;
+  border: none;
 }
 
 .origen-cloudtrail {
-  color: #0b1a2b;
-  background: #7cc4ff;
-  border-color: #7cc4ff;
+  color: #0b1026;
+  background: #5ec8ff;
 }
 
 .origen-demo {
-  color: #1b1033;
+  color: #0b1026;
   background: #c9b6ff;
-  border-color: #c9b6ff;
 }
 
 .origen-otro {
-  color: #0f1420;
-  background: #9aa7c0;
-  border-color: #9aa7c0;
+  color: #0b1026;
+  background: #a9b4e0;
 }
 
 .severidad {
-  padding: 0.05rem 0.5rem;
-  border-radius: 999px;
-  font-size: 0.8rem;
-  border: 1px solid var(--borde);
+  color: var(--noche);
+  background: var(--apagado);
 }
 
 .severidad-critical,
 .severidad-high {
-  color: var(--error);
-  border-color: var(--error);
+  color: var(--noche);
+  background: var(--rojo);
 }
 
 .severidad-medium {
-  color: #ffc857;
-  border-color: #ffc857;
+  color: var(--noche);
+  background: var(--amarillo);
 }
 
 .severidad-low {
-  color: var(--ok);
-  border-color: var(--ok);
+  color: var(--noche);
+  background: var(--verde);
 }
+
+/* --- Alerta llamativa: CRITICAL/HIGH --------------------------------------- */
+/* Sin animacion se sigue viendo: borde rojo grueso, sirena y el texto de la
+   severidad. Con animacion, el borde pulsa suavemente. */
+
+.lista .incidente.alerta-alta,
+.detalle.alerta-alta {
+  box-shadow:
+    0 calc(-1 * var(--px)) 0 0 var(--rojo),
+    0 var(--px) 0 0 var(--rojo),
+    calc(-1 * var(--px)) 0 0 0 var(--rojo),
+    var(--px) 0 0 0 var(--rojo),
+    calc(2 * var(--px)) calc(2 * var(--px)) 0 0 var(--sombra);
+  animation: pulso-alerta 1.6s ease-in-out infinite alternate;
+}
+
+@keyframes pulso-alerta {
+  from {
+    box-shadow:
+      0 calc(-1 * var(--px)) 0 0 var(--rojo),
+      0 var(--px) 0 0 var(--rojo),
+      calc(-1 * var(--px)) 0 0 0 var(--rojo),
+      var(--px) 0 0 0 var(--rojo),
+      calc(2 * var(--px)) calc(2 * var(--px)) 0 0 var(--sombra);
+  }
+  to {
+    box-shadow:
+      0 calc(-1 * var(--px)) 0 0 var(--azul),
+      0 var(--px) 0 0 var(--azul),
+      calc(-1 * var(--px)) 0 0 0 var(--azul),
+      var(--px) 0 0 0 var(--azul),
+      calc(2 * var(--px)) calc(2 * var(--px)) 0 0 var(--sombra);
+  }
+}
+
+.contador-activo .icono-sirena {
+  transform: scale(1.25);
+}
+
+/* --- Detalle ---------------------------------------------------------------- */
 
 .detalle {
   background: var(--panel);
-  border: 1px solid var(--borde);
-  border-radius: 8px;
-  padding: 1rem 1.25rem;
-  margin-top: 0.5rem;
+  padding: 1.1rem 1.35rem;
+  margin: 0.75rem var(--px) 0;
+  /* Al desplazar hasta el detalle, deja sitio a una cabecera fija (si la
+     hubiera) y un respiro arriba. */
+  scroll-margin-top: calc(var(--alto-cabecera-fija) + 1rem);
+}
+
+/* El titulo recibe el foco por script (tabindex="-1") al abrir un detalle. */
+.detalle-titulo:focus {
+  outline: 3px dashed var(--amarillo);
+  outline-offset: 4px;
+}
+
+/* Nota junto a los botones cuando el incidente no admite decision. */
+.nota-decision {
+  flex-basis: 100%;
+  margin: 0.25rem 0 0;
+  color: var(--amarillo);
+  font-family: var(--mono);
+  font-size: 0.95rem;
+}
+
+.nota-decision:empty {
+  display: none;
+}
+
+/* Barra de vida segmentada (10 bloques) para el score. */
+.vida {
+  display: inline-flex;
+  gap: 3px;
+  padding: 3px;
+  background: var(--noche);
+  box-shadow: 2px 2px 0 0 var(--sombra);
+}
+
+.vida-bloque {
+  width: 12px;
+  height: 14px;
+  background: var(--panel);
+}
+
+.vida-bloque.lleno {
+  background: var(--cian);
+}
+
+.vida-critical .vida-bloque.lleno,
+.vida-high .vida-bloque.lleno {
+  background: var(--rojo);
+}
+
+.vida-medium .vida-bloque.lleno {
+  background: var(--amarillo);
+}
+
+.vida-low .vida-bloque.lleno {
+  background: var(--verde);
 }
 
 .acciones {
   display: flex;
   flex-wrap: wrap;
-  gap: 0.5rem;
-  margin-top: 1rem;
+  gap: 0.75rem;
+  margin-top: 1.25rem;
 }
 
 .acciones .real {
-  border-color: var(--error);
+  box-shadow:
+    0 calc(-1 * var(--px)) 0 0 var(--rojo),
+    0 var(--px) 0 0 var(--rojo),
+    calc(-1 * var(--px)) 0 0 0 var(--rojo),
+    var(--px) 0 0 0 var(--rojo),
+    calc(2 * var(--px)) calc(2 * var(--px)) 0 0 var(--sombra);
 }
 
-.acciones .real:hover {
-  background: var(--error);
-  color: var(--fondo);
+.acciones .real:hover:not(:disabled) {
+  background: var(--rojo);
+  color: var(--noche);
 }
 
 .auditoria {
@@ -255,13 +574,17 @@ input:disabled {
   padding: 0;
   display: flex;
   flex-direction: column;
-  gap: 0.35rem;
+  gap: 0.45rem;
 }
 
 .auditoria li {
-  border-left: 2px solid var(--borde);
+  display: flex;
+  align-items: center;
+  gap: 0.5rem;
+  border-left: var(--px) solid var(--borde);
   padding-left: 0.75rem;
   font-size: 0.9rem;
+  word-break: break-word;
 }
 
 .vacio {
@@ -270,5 +593,62 @@ input:disabled {
 }
 
 .enlace {
-  color: var(--acento);
+  color: var(--cian);
+}
+
+/* --- Movil ------------------------------------------------------------------ */
+
+@media (max-width: 640px) {
+  body {
+    padding: 0 0.75rem 2rem;
+  }
+
+  .cabecera {
+    flex-direction: column;
+    align-items: flex-start;
+  }
+
+  .admin,
+  .admin input,
+  .campo input {
+    width: 100%;
+  }
+
+  input {
+    min-width: 0;
+    width: calc(100% - 2 * var(--px));
+  }
+
+  .escenarios button,
+  #refrescar {
+    width: calc(100% - 2 * var(--px));
+  }
+
+  .campo .etiqueta {
+    min-width: 0;
+    width: 100%;
+  }
+
+  .contadores {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+
+  .detalle {
+    padding: 0.9rem;
+  }
+}
+
+/* --- Sin animaciones si el usuario lo pide ---------------------------------- */
+
+@media (prefers-reduced-motion: reduce) {
+  *,
+  *::before,
+  *::after {
+    animation: none !important;
+    transition: none !important;
+  }
+
+  button:active:not(:disabled) {
+    transform: none;
+  }
 }
