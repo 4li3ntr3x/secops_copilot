@@ -7,7 +7,7 @@ Proyecto individual para el hackathon **AWS desde Cero** (Código Facilito × AW
 | | |
 |---|---|
 | **Demo en vivo** | [https://d20wo4fglnh4x8.cloudfront.net](https://d20wo4fglnh4x8.cloudfront.net) |
-| **Video (≤ 5 min)** | `<VIDEO_URL>` |
+| **Video (≤ 5 min)** | Disponible en la entrega del hackathon |
 | **Región** | `eu-north-1` (Estocolmo) |
 | **Infraestructura** | 100 % como código con AWS CDK (Python) |
 
@@ -141,7 +141,7 @@ secops_copilot/
   collector/                Lambda collector (CloudTrail)
   sanitize.py               saneado de datos antes de guardar o enviar al modelo
 web/                        página estática (HTML + CSS + JS, sin framework ni build)
-tests/                      pruebas unitarias (≈ 160)
+tests/                      pruebas unitarias (174)
 docs/                       arquitectura, contrato de la API y prompts por hito
 AGENTS.md                   reglas que sigue el agente de código
 ```
@@ -150,7 +150,7 @@ Más detalle en [`docs/architecture.md`](docs/architecture.md) y [`docs/api-cont
 
 ## Calidad y pruebas
 
-- **≈ 160 pruebas unitarias** con `botocore.stub.Stubber`, que valida la forma exacta de cada llamada a AWS (un simple *mock* no lo haría).
+- **174 pruebas unitarias**; las que tocan AWS usan `botocore.stub.Stubber`, que valida la forma exacta de cada llamada (un simple *mock* no lo haría).
 - Pruebas específicas de seguridad: ni IP, ni versiones, ni documentos de política en los incidentes de CloudTrail; token inválido, recurso sin etiqueta y estados no permitidos devuelven 403; la web no usa `innerHTML`, `localStorage` ni estilos en línea.
 - Validado de punta a punta en una cuenta real: evento real → colector → Bedrock → aprobación con token → regla de security group revocada.
 
