@@ -1,104 +1,152 @@
 # SecOps Copilot
 
-Copiloto de seguridad para AWS: detecta cambios de riesgo, los explica, propone la
-correccion y espera la decision de una persona. El diseno esta en `docs/`
-(arquitectura, contrato de la API y prompts por hito).
+Copiloto de seguridad para AWS: **detecta cambios de riesgo en tu cuenta, los explica con IA, los mapea a MITRE ATT&CK, propone la corrección y espera la decisión de una persona**. Si la persona aprueba, la corrección se aplica de verdad, queda auditada y solo puede tocar recursos de laboratorio explícitamente etiquetados.
 
-## Estado: hito 5 (recolector de CloudTrail)
+Proyecto individual para el hackathon **AWS desde Cero** (Código Facilito × AWS), vertical **Copilotos inteligentes**.
 
-- **Lambda `collector`** (Python 3.12, 256 MB, timeout 60 s, concurrencia
-  reservada 1) programada cada minuto con EventBridge: `LookupEvents` por cada
-  evento del catalogo (IAM en us-east-1) desde la ultima marca menos 5 minutos,
-  como maximo 2 peticiones por segundo. Ignora los eventos de los roles del
-  propio stack, extrae solo hechos acotados (nunca politicas ni ACL
-  completas), sanea, deduplica por EventId con escritura condicional y crea
-  como maximo 10 incidentes nuevos (`source: "cloudtrail"`) por ejecucion,
-  que se analizan siempre con el modelo (sin cache). En el primer arranque
-  solo guarda la marca inicial. Detalle en `docs/architecture.md`.
+| | |
+|---|---|
+| **Demo en vivo** | `<WEBSITE_URL>` |
+| **Video (≤ 5 min)** | `<VIDEO_URL>` |
+| **Región** | `eu-north-1` (Estocolmo) |
+| **Infraestructura** | 100 % como código con AWS CDK (Python) |
 
-- **Web** `web/` (HTML + CSS + JS sin framework ni build, en espanol):
-  botones de los 3 escenarios con recurso concreto opcional (modo admin),
-  lista de incidentes, detalle con informe, decision
-  (aprobar simulado / rechazar / aprobar en real) y auditoria. Texto de la
-  API siempre con `textContent` (sin `innerHTML`); el token de administrador
-  solo vive en memoria, nunca en `localStorage` ni en la URL.
-- **S3 privado + CloudFront con OAC**: bucket bloqueado al 100% y politica
-  que solo permite `s3:GetObject` a la distribution; cabeceras de seguridad
-  con `ResponseHeadersPolicy` (CSP restrictiva que solo admite la propia API,
-  `nosniff` y `no-referrer`).
-- **`config.json` generado por el stack** en el despliegue: la URL de la API
-  (Function URL) no esta escrita en el codigo de la pagina. Salida
-  `WebsiteUrl` con la direccion de CloudFront.
-- **DynamoDB** tabla unica `secops-incidents` (bajo demanda, clave `pk`/`sk` y
-  `GSI1` por fecha de creacion para el listado; auditoria en `AUDIT#<iso>`).
-- **Lambda `api`** (Python 3.12, 256 MB, timeout 10 s, concurrencia reservada 5,
-  logs con retencion de 7 dias) con **Function URL publica** y CORS abierto:
-  - `GET /api/health` → `{"ok": true}`
-  - `GET /api/incidents` → `{"incidents": [...]}`, max. 50 y mas nuevos primero
-  - `GET /api/incidents/{id}` → objeto incidente con `report`, `decision` y `audit`
-  - `POST /api/demo/{scenario_id}` → crea un incidente `NEW` (con `event.time` =
-    hora actual en UTC) y lanza el analisis de forma asincrona; si la invocacion
-    falla responde igualmente 201 y el fallo solo va al log. Cuerpo opcional
-    `{"params": {...}}` para sustituir los parametros del escenario, solo con
-    `x-admin-token` valido y validado con las mismas expresiones regulares que
-    la remediacion real (sin token → 403)
-  - `POST /api/incidents/{id}/approve` y `/reject` → decision **solo desde
-    `ANALYZED`**, con escritura condicionada al estado y entrada de auditoria
-    (sin `pk`/`sk` en la respuesta: la hora va en `at`)
-- **Lambda `analyzer`** (timeout 30 s, concurrencia reservada 3): **Bedrock
-  Converse con tool use forzado** (`registrar_informe`: severidad, resumen sin
-  palabras de severidad y puntuacion de 0 a 100, `maxTokens` limitado). La
-  tecnica MITRE y la remediacion salen del **catalogo**, nunca del modelo, y la
-  severidad no baja del minimo del catalogo. Si Bedrock falla → estado `FAILED`
-  con mensaje generico; el coste se calcula desde `usage` con `PRICE_IN_PER_M` y
-  `PRICE_OUT_PER_M` en variables de entorno.
-- **Modo real acotado** (hito 3): cabecera `x-admin-token` comparada en tiempo
-  constante con el parametro SSM SecureString `/secops-copilot/admin-token`
-  (lo crea el administrador, el stack no), recurso con etiqueta
-  `secops-lab=true` comprobada antes de actuar, y unicas acciones
-  `ec2:RevokeSecurityGroupIngress` y `s3:PutPublicAccessBlock`. IAM con
-  condicion `aws:ResourceTag/secops-lab=true` (excepciones documentadas en
-  `docs/architecture.md`). Sin token valido o sin etiqueta → 403 generico y
-  auditoria `DENIED`.
-- **Cache por escenario** en DynamoDB (`CACHE#<scenario_id>`), solo para los
-  incidentes de demo: el analisis se reutiliza, sin llamada al modelo y con
-  coste cero.
-- **Saneado** `secops_copilot/sanitize.py` (docs/architecture.md): allowlist de
-  campos y parametros, descarta `accessKeyId`/`principalId`/`accountId`/ARN de
-  Identity Center/sesion, y enmascara IPs (`203.0.113.x`) y ARNs
-  (`...:role/NombreRol`). Los datos van delimitados en el prompt.
-- **3 escenarios sinteticos**: `sg-ssh-abierto`, `bucket-publico`, `clave-iam-nueva`
-  (datos falsos, IP enmascarada, sin ARN ni IDs de cuenta).
+## El problema
 
-Errores fijos: `{"error": "mensaje"}` con 400, 403, 404, 405 o 502. El CORS se
-configura en la Function URL y no en el handler para no duplicar cabeceras.
+Un equipo pequeño no tiene un SOC. Las alertas llegan como JSON de CloudTrail que nadie interpreta a tiempo: un security group abierto al mundo, un bucket con política pública, una clave de acceso nueva. Las herramientas del mercado (SIEM, CSPM) son caras y generan más ruido del que una persona sola puede triar.
 
-## Comandos
+SecOps Copilot convierte cada evento de riesgo en un **incidente explicado y accionable en segundos y por céntimos**: qué ha pasado, qué técnica de ataque es, cómo se corrige, y un botón para aprobar o rechazar.
+
+## Qué hace
+
+1. **Detecta**: cada minuto lee el historial de eventos de CloudTrail y se queda solo con los de riesgo (SSH abierto a `0.0.0.0/0`, política o ACL pública en S3, bloqueo de acceso público eliminado, clave de acceso IAM nueva).
+2. **Analiza**: Amazon Bedrock (Nova 2 Lite) resume el evento y puntúa su gravedad.
+3. **Mapea a MITRE ATT&CK**: la técnica y la corrección propuesta salen de un catálogo estático, **nunca del modelo**.
+4. **Propone y espera**: una persona aprueba (simulado o real) o rechaza.
+5. **Actúa y audita**: la corrección real solo se ejecuta con token de administrador, sobre recursos etiquetados `secops-lab=true`, y cada decisión queda en una tabla de auditoría.
+
+## Arquitectura
+
+```mermaid
+flowchart LR
+  U["Persona"] --> CF["CloudFront + S3 privado<br/>web estática (OAC + CSP)"]
+  CF -->|fetch| API["Lambda api<br/>Function URL"]
+  API <--> DDB[("DynamoDB<br/>secops-incidents")]
+  API -->|"invoca async"| AN["Lambda analyzer"]
+
+  EB["EventBridge<br/>rate(1 minute)"] --> COL["Lambda collector"]
+  COL -->|LookupEvents| CT[("CloudTrail<br/>historial de eventos")]
+  COL -->|"sanea + deduplica"| DDB
+  COL -->|"invoca async"| AN
+
+  AN -->|"Converse + tool use forzado"| BR["Amazon Bedrock<br/>Nova 2 Lite"]
+  AN -->|"informe ANALYZED"| DDB
+
+  API -->|"solo modo real"| SSM["SSM Parameter Store<br/>token de admin"]
+  API -->|"revoke / public-access-block<br/>solo secops-lab=true"| RES["Security groups<br/>y buckets de laboratorio"]
+```
+
+Estados de un incidente: `NEW → ANALYZED → APPROVED_SIMULATED | APPROVED_EXECUTED | REJECTED`, o `FAILED` si el análisis no se pudo completar.
+
+## Uso de servicios de AWS
+
+| Servicio | Para qué se usa |
+|---|---|
+| **Amazon Bedrock** | API *Converse* con modelo **Nova 2 Lite** a través de un perfil de inferencia de la UE. *Tool use* forzado (`registrar_informe`) con esquema cerrado: el modelo solo devuelve severidad, resumen y puntuación. Coste real medido: **≈ 0,0006 USD por análisis** (≈ 1.300 tokens de entrada, ≈ 80 de salida). |
+| **AWS Lambda** (×3) | `api` (rutas REST tras Function URL), `analyzer` (llamada a Bedrock) y `collector` (lectura de CloudTrail). Python 3.12, concurrencia reservada en las tres para acotar el coste. |
+| **AWS CloudTrail** | Fuente de los eventos reales mediante `LookupEvents` (eventos de gestión), con ventana solapada de 5 minutos y deduplicación por `EventId`. |
+| **Amazon EventBridge** | Regla `rate(1 minute)` que dispara el colector. |
+| **Amazon DynamoDB** | Tabla única bajo demanda: incidentes, auditoría (`AUDIT#…`), caché de análisis de la demo y marca de tiempo del colector. Índice `GSI1` para el listado. |
+| **Amazon S3 + CloudFront** | Web estática en bucket **privado** con acceso solo vía *Origin Access Control*. Cabeceras de seguridad (CSP restrictiva, `nosniff`, `no-referrer`) con *Response Headers Policy*. |
+| **AWS Systems Manager Parameter Store** | Token de administrador como `SecureString`; la API solo tiene permiso de lectura sobre ese parámetro. |
+| **AWS IAM** | Mínimo privilegio por función. Las acciones que modifican recursos llevan la condición `aws:ResourceTag/secops-lab = true`. Sin `*` en acciones de escritura. |
+| **Amazon EC2 / S3 (recursos de laboratorio)** | Destino de la corrección real: `RevokeSecurityGroupIngress` y `PutBucketPublicAccessBlock`, únicas acciones permitidas. |
+| **Amazon CloudWatch Logs** | Registro de las tres Lambdas con retención de 7 días. |
+| **AWS CDK / CloudFormation** | Toda la infraestructura en un único stack, etiquetado `project=secops-copilot`. |
+| **AWS Budgets** | Presupuesto de control con alertas al 40 % y al 80 %. |
+
+## Decisiones de diseño que importan
+
+- **La IA no decide lo importante.** La técnica MITRE, la corrección y el suelo de severidad salen de `catalog.py`. El modelo no puede inventarse un identificador ni un comando.
+- **Los datos del evento no son de fiar.** Se tratan como entrada hostil: lista de campos permitidos, descarte de identificadores sensibles (cuenta, claves, sesión, IP), nunca se pasan documentos de política completos y se delimitan en el prompt como datos.
+- **Persona en el bucle.** Nada se ejecuta sin una decisión explícita. El modo real exige token, etiqueta en el recurso y permiso IAM condicionado a esa misma etiqueta: tres capas independientes.
+- **Auditoría completa.** Cada aprobación, rechazo y denegación (con su motivo) queda registrada. Las escrituras son condicionales al estado, así que una decisión tardía no pisa a otra.
+- **Coste acotado por diseño.** Caché de análisis en la demo, `maxTokens` limitado, concurrencia reservada, tope de 10 incidentes por ejecución del colector y alerta de presupuesto.
+- **Se usó CloudTrail y no GuardDuty a propósito.** En la cuenta del hackathon una política de organización (SCP) bloquea GuardDuty, Security Hub y Access Analyzer, y los eventos de API de CloudTrail no llegan al bus por defecto de EventBridge sin un *trail*. El colector sobre el historial de eventos es la vía que funciona dentro de esas restricciones (retraso observado: 2-5 minutos).
+
+## Cómo probar la demo
+
+1. Abre la **demo en vivo** (enlace arriba).
+2. Pulsa uno de los tres escenarios sintéticos (*Security group con SSH abierto*, *Bucket S3 con acceso público*, *Clave de acceso IAM nueva*). El incidente pasa de `NEW` a `ANALYZED` en pocos segundos.
+3. Abre el incidente: gravedad, resumen, técnica MITRE enlazada, corrección propuesta y recurso afectado.
+4. **Aprobar (simulado)** o **Rechazar**: la decisión queda en la auditoría.
+5. La lista distingue con una etiqueta los incidentes **Demo** de los **CloudTrail** (eventos reales detectados en la cuenta).
+
+La aprobación **real** y la creación de incidentes sobre un recurso concreto están protegidas con un token de administrador y no están abiertas en la demo pública. En el video se enseña el ciclo completo: un evento real en la cuenta, detectado y analizado por el copiloto y corregido tras la aprobación.
+
+## Despliegue
+
+Requisitos: AWS CLI v2, Node.js (para el CDK), Python 3.12 y una cuenta con permisos de despliegue y acceso a Bedrock en `eu-north-1`.
 
 ```bash
 python3 -m venv .venv && . .venv/bin/activate
 pip install -r requirements.txt -r requirements-dev.txt
 
-pytest -v        # tests con clientes boto3 reales y botocore.stub.Stubber
-cdk synth        # plantilla CloudFormation en cdk.out/
-cdk diff         # comparar con lo desplegado (requiere credenciales)
-cdk deploy       # solo con OK previo, segun AGENTS.md
+pytest -q                 # tests con clientes boto3 reales y botocore.stub.Stubber
+cdk bootstrap             # una vez por cuenta y región
+cdk synth
+cdk diff
+cdk deploy
 ```
 
-La region `eu-north-1` esta fijada en `app.py`. Ningun comando de despliegue se
-ejecuta sin OK explicito. Tras el despliegue, la salida `WebsiteUrl` es la
-direccion de la web (CloudFront), que lee su `config.json` generado por el
-propio stack. El recolector empieza a funcionar en su primera ejecucion tras
-el despliegue (un minuto despues): ese primer arranque solo guarda la marca.
-
-Para el modo real de decision, el administrador crea (y nunca este stack) el
-parametro SecureString que la API solo lee:
+La salida `WebsiteUrl` es la dirección de la web. Para activar el modo real, crea el token **fuera del stack** (el stack solo lo lee):
 
 ```bash
-aws ssm put-parameter --name /secops-copilot/admin-token --type SecureString --value '<token>'
+aws ssm put-parameter --name /secops-copilot/admin-token --type SecureString \
+  --value "$(openssl rand -hex 32)" --region eu-north-1
 ```
 
-El modelo y las tarifas se pueden sobrescribir en el despliegue:
+El modelo y las tarifas se pueden cambiar sin tocar el código:
 `cdk deploy -c model_id=... -c price_in_per_m=... -c price_out_per_m=...`
-(por defecto `eu.amazon.nova-2-lite-v1:0`, `0.30` y `2.50` USD por millon de
-tokens de entrada y salida).
+(por defecto `eu.amazon.nova-2-lite-v1:0`, 0,30 y 2,50 USD por millón de tokens de entrada y salida).
+
+Para eliminarlo todo: `cdk destroy` (los recursos se crean con política de borrado).
+
+## Estructura del repositorio
+
+```
+app.py                      punto de entrada del CDK
+secops_copilot/
+  secops_copilot_stack.py   stack completo (infraestructura como código)
+  api/                      Lambda api, catálogo MITRE y escenarios sintéticos
+  analyzer/                 Lambda analyzer (Bedrock Converse)
+  collector/                Lambda collector (CloudTrail)
+  sanitize.py               saneado de datos antes de guardar o enviar al modelo
+web/                        página estática (HTML + CSS + JS, sin framework ni build)
+tests/                      pruebas unitarias (≈ 160)
+docs/                       arquitectura, contrato de la API y prompts por hito
+AGENTS.md                   reglas que sigue el agente de código
+```
+
+Más detalle en [`docs/architecture.md`](docs/architecture.md) y [`docs/api-contract.md`](docs/api-contract.md).
+
+## Calidad y pruebas
+
+- **≈ 160 pruebas unitarias** con `botocore.stub.Stubber`, que valida la forma exacta de cada llamada a AWS (un simple *mock* no lo haría).
+- Pruebas específicas de seguridad: ni IP, ni versiones, ni documentos de política en los incidentes de CloudTrail; token inválido, recurso sin etiqueta y estados no permitidos devuelven 403; la web no usa `innerHTML`, `localStorage` ni estilos en línea.
+- Validado de punta a punta en una cuenta real: evento real → colector → Bedrock → aprobación con token → regla de security group revocada.
+
+## Limitaciones conocidas y siguientes pasos
+
+- Cubre cuatro tipos de evento (security group, política y ACL de bucket, bloqueo de acceso público y clave IAM). Ampliar el catálogo es añadir una entrada.
+- La corrección real de claves IAM se deja solo en modo simulado.
+- Una sola cuenta y región; la visibilidad depende del historial de eventos de CloudTrail (con retraso de minutos). Con una cuenta sin restricciones de organización, la siguiente evolución natural es consumir GuardDuty y Security Hub por EventBridge.
+- La parte pública de la demo no tiene autenticación de usuarios: está limitada por concurrencia, caché y presupuesto, y no puede ejecutar acciones reales.
+
+## Cómo se ha desarrollado
+
+Código escrito durante el periodo oficial del hackathon con ayuda de agentes de programación (OpenCode y Claude Code) bajo supervisión: reglas explícitas en `AGENTS.md`, el agente no tenía permisos de escritura en AWS (credenciales de solo lectura) y cada `cdk diff` y `cdk deploy` los revisó y ejecutó una persona.
+
+## Licencia
+
+Ver el archivo `LICENSE`.
