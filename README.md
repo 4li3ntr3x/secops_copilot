@@ -29,11 +29,15 @@ SecOps Copilot convierte cada evento de riesgo en un **incidente explicado y acc
 
 Capturas con datos sintéticos de la previsualización local.
 
-| | Escritorio | Móvil |
-|---|---|---|
-| **Listado** | <img src="docs/img/listado-escritorio.png" width="420" alt="Listado de incidentes en escritorio: contadores por severidad y tarjetas con estado, origen CloudTrail o Demo y severidad; las CRITICAL y HIGH abiertas con borde rojo y sirena"> | <img src="docs/img/listado-movil.png" width="160" alt="Listado de incidentes en móvil: contadores en dos columnas y tarjetas apiladas con estado, origen y severidad"> |
-| **Detalle CRITICAL** | <img src="docs/img/detalle-critical-escritorio.png" width="420" alt="Detalle de un incidente CRITICAL en escritorio: security group con SSH abierto, informe de Bedrock con puntuación 95 y barra de 10 bloques, técnica MITRE y remediación propuesta"> | <img src="docs/img/detalle-critical-movil.png" width="160" alt="Detalle del mismo incidente CRITICAL en móvil, con los campos en una columna"> |
-| **Auditoría** | <img src="docs/img/detalle-auditoria-escritorio.png" width="420" alt="Auditoría de un incidente HIGH aprobado en real, en escritorio: un intento denegado por token inválido (candado), una ejecución fallida y la aprobación ejecutada (escudo)"> | <img src="docs/img/detalle-auditoria-movil.png" width="160" alt="La misma auditoría en móvil: entradas denegada, con error y aprobada"> |
+Pincha en una miniatura para verla en grande.
+
+<p>
+  <a href="docs/img/listado-escritorio.png"><img src="docs/img/listado-escritorio.png" width="184" height="215" alt="Listado de incidentes en escritorio: contadores por severidad y tarjetas con estado, origen CloudTrail o Demo y severidad; las CRITICAL y HIGH abiertas con borde rojo y sirena" title="Pincha para ampliar"></a>
+  <a href="docs/img/detalle-critical-escritorio.png"><img src="docs/img/detalle-critical-escritorio.png" width="265" height="215" alt="Detalle de un incidente CRITICAL en escritorio: security group con SSH abierto, informe de Bedrock con puntuación 95 y barra de 10 bloques, técnica MITRE y remediación propuesta" title="Pincha para ampliar"></a>
+  <a href="docs/img/detalle-auditoria-escritorio.png"><img src="docs/img/detalle-auditoria-escritorio.png" width="247" height="215" alt="Auditoría de un incidente HIGH aprobado en real, en escritorio: un intento denegado por token inválido (candado), una ejecución fallida y la aprobación ejecutada (escudo)" title="Pincha para ampliar"></a>
+</p>
+
+Versión móvil: [listado](docs/img/listado-movil.png) · [detalle](docs/img/detalle-critical-movil.png) · [auditoría](docs/img/detalle-auditoria-movil.png)
 
 ## Arquitectura
 
