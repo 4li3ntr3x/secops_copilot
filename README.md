@@ -6,7 +6,7 @@ Proyecto individual para el hackathon **AWS desde Cero** (Código Facilito × AW
 
 | | |
 |---|---|
-| **Demo en vivo** | `https://d20wo4fglnh4x8.cloudfront.net` |
+| **Demo en vivo** | [https://d20wo4fglnh4x8.cloudfront.net](https://d20wo4fglnh4x8.cloudfront.net) |
 | **Video (≤ 5 min)** | `<VIDEO_URL>` |
 | **Región** | `eu-north-1` (Estocolmo) |
 | **Infraestructura** | 100 % como código con AWS CDK (Python) |
