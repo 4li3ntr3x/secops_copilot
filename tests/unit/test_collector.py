@@ -280,7 +280,7 @@ def test_lookup_events_por_nombre_con_solape_y_ritmo(stubs):
     assert collector.queries() == [
         (HOME_REGION, "AuthorizeSecurityGroupIngress"),
         (HOME_REGION, "PutBucketPolicy"),
-        (HOME_REGION, "DeletePublicAccessBlock"),
+        (HOME_REGION, "DeleteBucketPublicAccessBlock"),
         (HOME_REGION, "PutBucketAcl"),
         ("us-east-1", "CreateAccessKey"),
     ]
@@ -367,6 +367,40 @@ def test_sg_solo_puerto_22_a_internet(stubs, kwargs):
 
     assert result["candidates"] == 0
     assert result["created"] == 0
+
+
+def test_borrado_del_bloqueo_publico_crea_incidente_bucket_publico(stubs):
+    """CloudTrail registra el borrado del bloqueo de acceso publico de un bucket
+    como DeleteBucketPublicAccessBlock: sin errorCode crea un incidente
+    bucket-publico solo con el nombre del bucket. El nombre antiguo
+    (DeletePublicAccessBlock) ya no se consulta: cada nombre es una llamada mas
+    a LookupEvents por minuto."""
+    nombres = [name for _, name in collector.queries()]
+    assert "DeleteBucketPublicAccessBlock" in nombres
+    assert "DeletePublicAccessBlock" not in nombres
+    assert "DeletePublicAccessBlock" not in collector.EXTRACTORS
+
+    evento = raw("ev-pab-0001", detail(
+        "DeleteBucketPublicAccessBlock",
+        {"bucketName": LAB_BUCKET, "Host": f"{LAB_BUCKET}.s3.eu-north-1.amazonaws.com",
+         "publicAccessBlock": ""},
+        eventSource="s3.amazonaws.com",
+    ))
+    esperado = dict(SG_EVENT, name="DeleteBucketPublicAccessBlock",
+                    params={"bucket": LAB_BUCKET})
+    stub_marker(stubs)
+    stub_lookups(stubs, {"DeleteBucketPublicAccessBlock": [evento]})
+    stub_new_incident(stubs, "ev-pab-0001", "bucket-publico", esperado)
+    stub_save_marker(stubs)
+
+    result = collector.handler({}, None)
+
+    assert result["created"] == 1
+    assert result["status"] == "OK"
+    # Datos acotados de siempre: ni documentos de politica ni la peticion.
+    serializado = json.dumps(esperado)
+    for fragmento in FORBIDDEN_FRAGMENTS:
+        assert fragmento not in serializado, fragmento
 
 
 def test_evento_con_error_se_ignora(stubs):
@@ -562,7 +596,7 @@ FORBIDDEN_FRAGMENTS = (
             {"bucket": LAB_BUCKET, "principal": "AllUsers"},
         ),
         (
-            raw("ev-pab", detail("DeletePublicAccessBlock",
+            raw("ev-pab", detail("DeleteBucketPublicAccessBlock",
                                  {"bucketName": LAB_BUCKET, "publicAccessBlock": [""]},
                                  eventSource="s3.amazonaws.com")),
             "bucket-publico",

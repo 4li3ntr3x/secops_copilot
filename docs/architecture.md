@@ -38,7 +38,7 @@ Verificar cada tecnica en attack.mitre.org antes de usarla.
 | scenario_id | Evento | Tecnica MITRE | Severidad minima | Remediacion | Modo |
 |---|---|---|---|---|---|
 | sg-ssh-abierto | ec2 AuthorizeSecurityGroupIngress (puerto 22 y 0.0.0.0/0) | T1133 External Remote Services | HIGH | `aws ec2 revoke-security-group-ingress --group-id <sg> --protocol tcp --port 22 --cidr 0.0.0.0/0` | real con etiqueta o simulada |
-| bucket-publico | s3 PutBucketPolicy / DeletePublicAccessBlock / PutBucketAcl | T1530 Data from Cloud Storage | HIGH | `aws s3api put-public-access-block --bucket <bucket> --public-access-block-configuration BlockPublicAcls=true,IgnorePublicAcls=true,BlockPublicPolicy=true,RestrictPublicBuckets=true` | real con etiqueta o simulada |
+| bucket-publico | s3 PutBucketPolicy / DeleteBucketPublicAccessBlock / PutBucketAcl | T1530 Data from Cloud Storage | HIGH | `aws s3api put-public-access-block --bucket <bucket> --public-access-block-configuration BlockPublicAcls=true,IgnorePublicAcls=true,BlockPublicPolicy=true,RestrictPublicBuckets=true` | real con etiqueta o simulada |
 | clave-iam-nueva | iam CreateAccessKey (consulta en us-east-1) | T1098.001 Additional Cloud Credentials | MEDIUM | `aws iam update-access-key --user-name <usuario> --access-key-id <id> --status Inactive` | solo simulada |
 
 ## Saneado (antes de guardar y de llamar al modelo)
@@ -106,7 +106,8 @@ Verificar cada tecnica en attack.mitre.org antes de usarla.
     forma `s3:Accion`, solo si hay una sentencia Allow con principal publico;
   - `PutBucketAcl`: `bucket` y `principal: AllUsers`, solo si la ACL es
     publica (predefinida o concesion a AllUsers/AuthenticatedUsers);
-  - `DeletePublicAccessBlock`: `bucket`;
+  - `DeleteBucketPublicAccessBlock`: `bucket` (nombre con el que CloudTrail registra el
+    borrado del bloqueo de acceso publico de un bucket);
   - `CreateAccessKey`: `status` y `user_name` siempre `usuario-oculto` (ni el
     usuario de la peticion ni el de quien llama; nunca el id de la clave). La
     remediacion de `clave-iam-nueva` es solo simulada y su comando usa el

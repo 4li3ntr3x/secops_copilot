@@ -34,7 +34,9 @@ CATALOG: dict[str, dict[str, object]] = {
     "bucket-publico": {
         "event_names": (
             "PutBucketPolicy",
-            "DeletePublicAccessBlock",
+            # Nombre con el que CloudTrail registra s3:DeletePublicAccessBlock
+            # sobre un bucket (comprobado con un evento real).
+            "DeleteBucketPublicAccessBlock",
             "PutBucketAcl",
         ),
         "min_severity": "HIGH",

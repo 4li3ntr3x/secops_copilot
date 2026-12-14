@@ -369,7 +369,7 @@ def _facts_bucket_acl(request: dict, detail: dict) -> dict | None:
     )
 
 
-def _facts_delete_public_access_block(request: dict, detail: dict) -> dict | None:
+def _facts_delete_bucket_public_access_block(request: dict, detail: dict) -> dict | None:
     return _validated("bucket-publico", {"bucket": request.get("bucketName")})
 
 
@@ -394,7 +394,7 @@ EXTRACTORS: dict[str, Callable[[dict, dict], dict | None]] = {
     "AuthorizeSecurityGroupIngress": _facts_security_group,
     "PutBucketPolicy": _facts_bucket_policy,
     "PutBucketAcl": _facts_bucket_acl,
-    "DeletePublicAccessBlock": _facts_delete_public_access_block,
+    "DeleteBucketPublicAccessBlock": _facts_delete_bucket_public_access_block,
     "CreateAccessKey": _facts_access_key,
 }
 

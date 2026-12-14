@@ -145,7 +145,7 @@ secops_copilot/
   collector/                Lambda collector (CloudTrail)
   sanitize.py               saneado de datos antes de guardar o enviar al modelo
 web/                        página estática (HTML + CSS + JS, sin framework ni build)
-tests/                      pruebas unitarias (174)
+tests/                      pruebas unitarias (175)
 docs/                       arquitectura, contrato de la API y prompts por hito
 AGENTS.md                   reglas que sigue el agente de código
 ```
@@ -154,7 +154,7 @@ Más detalle en [`docs/architecture.md`](docs/architecture.md) y [`docs/api-cont
 
 ## Calidad y pruebas
 
-- **174 pruebas unitarias**; las que tocan AWS usan `botocore.stub.Stubber`, que valida la forma exacta de cada llamada (un simple *mock* no lo haría).
+- **175 pruebas unitarias**; las que tocan AWS usan `botocore.stub.Stubber`, que valida la forma exacta de cada llamada (un simple *mock* no lo haría).
 - Pruebas específicas de seguridad: ni IP, ni versiones, ni documentos de política en los incidentes de CloudTrail; token inválido, recurso sin etiqueta y estados no permitidos devuelven 403; la web no usa `innerHTML`, `localStorage` ni estilos en línea.
 - Validado de punta a punta en una cuenta real: evento real → colector → Bedrock → aprobación con token → regla de security group revocada.
 
@@ -177,7 +177,7 @@ En la cuenta del hackathon no se pueden usar las alertas nativas de AWS para est
 | Riesgo habitual | Evento a vigilar | Estado hoy |
 |---|---|---|
 | Security group abierto a internet | `AuthorizeSecurityGroupIngress` | Cubierto, con remediación real |
-| Bucket S3 público | `PutBucketPolicy`, `PutBucketAcl`, borrado del bloqueo de acceso público | Política y ACL: cubierto, con remediación real. Borrado del bloqueo: pendiente de corregir; el colector busca `DeletePublicAccessBlock`, pero CloudTrail registra estas operaciones con el nombre del bucket (en esta cuenta, la escritura aparece como `PutBucketPublicAccessBlock`) |
+| Bucket S3 público | `PutBucketPolicy`, `PutBucketAcl`, `DeleteBucketPublicAccessBlock` | Cubierto, con remediación real |
 | Clave de acceso IAM nueva | `CreateAccessKey` | Cubierto, solo en modo simulado (decisión de seguridad) |
 | Escalada de privilegios IAM | `AttachUserPolicy`, `PutUserPolicy` | Futuro |
 | Evasión de defensa | `StopLogging`, `DeleteTrail` | Futuro (en esta cuenta no hay ningún trail) |

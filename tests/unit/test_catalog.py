@@ -51,7 +51,9 @@ def test_remediacion_y_modos():
 def test_busqueda_por_nombre_de_evento():
     assert catalog.by_event_name("AuthorizeSecurityGroupIngress")["mitre"]["id"] == "T1133"
     assert catalog.by_event_name("PutBucketPolicy")["mitre"]["id"] == "T1530"
-    assert catalog.by_event_name("DeletePublicAccessBlock")["mitre"]["id"] == "T1530"
+    assert catalog.by_event_name("DeleteBucketPublicAccessBlock")["mitre"]["id"] == "T1530"
+    # Nombre antiguo (no es el que registra CloudTrail): ya no esta en el catalogo.
+    assert catalog.by_event_name("DeletePublicAccessBlock") is None
     assert catalog.by_event_name("CreateAccessKey")["mitre"]["id"] == "T1098.001"
     assert catalog.by_event_name("ConsoleLogin") is None
     assert catalog.get("no-existe") is None
