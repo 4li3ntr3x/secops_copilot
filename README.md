@@ -158,16 +158,43 @@ Más detalle en [`docs/architecture.md`](docs/architecture.md) y [`docs/api-cont
 - Pruebas específicas de seguridad: ni IP, ni versiones, ni documentos de política en los incidentes de CloudTrail; token inválido, recurso sin etiqueta y estados no permitidos devuelven 403; la web no usa `innerHTML`, `localStorage` ni estilos en línea.
 - Validado de punta a punta en una cuenta real: evento real → colector → Bedrock → aprobación con token → regla de security group revocada.
 
-## Limitaciones conocidas y siguientes pasos
-
-- Cubre cuatro tipos de evento (security group, política y ACL de bucket, bloqueo de acceso público y clave IAM). Ampliar el catálogo es añadir una entrada.
-- La corrección real de claves IAM se deja solo en modo simulado.
-- Una sola cuenta y región; la visibilidad depende del historial de eventos de CloudTrail (con retraso de minutos). Con una cuenta sin restricciones de organización, la siguiente evolución natural es consumir GuardDuty y Security Hub por EventBridge.
-- La parte pública de la demo no tiene autenticación de usuarios: está limitada por concurrencia, caché y presupuesto, y no puede ejecutar acciones reales.
-
 ## Cómo se ha desarrollado
 
 Código escrito durante el periodo oficial del hackathon con ayuda de agentes de programación (OpenCode y Claude Code) bajo supervisión: reglas explícitas en `AGENTS.md`, el agente no tenía permisos de escritura en AWS (credenciales de solo lectura) y cada `cdk diff` y `cdk deploy` los revisó y ejecutó una persona.
+
+## Casos de uso
+
+- **Equipos pequeños sin SOC propio** que necesitan entender qué riesgo tiene cada cambio en su cuenta de AWS, explicado en español y con una corrección propuesta.
+- **Equipos de desarrollo** que quieren revisar los cambios de riesgo que se hacen en sus cuentas (por ejemplo, un security group abierto durante unas pruebas) antes de que se olviden.
+- **Educación**: laboratorios de AWS en los que se provocan cambios de riesgo sobre recursos etiquetados `secops-lab=true` y una persona aprueba o rechaza cada corrección.
+
+## Frente a otras soluciones
+
+En la cuenta del hackathon no se pueden usar las alertas nativas de AWS para esto: una SCP de la organización bloquea GuardDuty, Security Hub y Access Analyzer. Frente a depender solo de alertas, SecOps Copilot aporta una explicación en español de cada cambio de riesgo (Amazon Bedrock); la técnica MITRE ATT&CK y la corrección propuesta salen de un catálogo propio, no del modelo; la remediación exige aprobación humana y está limitada por IAM a recursos con la etiqueta `secops-lab=true`; y no tiene coste fijo: es serverless y cada análisis cuesta unos 0,0006 USD (medido, ver «Uso de servicios de AWS»). No pretende sustituir a esos servicios: en una cuenta sin esas restricciones, lo natural es consumir también sus hallazgos.
+
+## Limitaciones y trabajo futuro
+
+| Riesgo habitual | Evento a vigilar | Estado hoy |
+|---|---|---|
+| Security group abierto a internet | `AuthorizeSecurityGroupIngress` | Cubierto, con remediación real |
+| Bucket S3 público | `PutBucketPolicy`, `PutBucketAcl`, borrado del bloqueo de acceso público | Política y ACL: cubierto, con remediación real. Borrado del bloqueo: pendiente de corregir; el colector busca `DeletePublicAccessBlock`, pero CloudTrail registra estas operaciones con el nombre del bucket (en esta cuenta, la escritura aparece como `PutBucketPublicAccessBlock`) |
+| Clave de acceso IAM nueva | `CreateAccessKey` | Cubierto, solo en modo simulado (decisión de seguridad) |
+| Escalada de privilegios IAM | `AttachUserPolicy`, `PutUserPolicy` | Futuro |
+| Evasión de defensa | `StopLogging`, `DeleteTrail` | Futuro (en esta cuenta no hay ningún trail) |
+| Snapshots o AMI públicos | `ModifySnapshotAttribute`, `ModifyImageAttribute` | Futuro |
+| Gasto anómalo | — | Parcial: AWS Budgets avisa por correo al 40 % y al 80 % del presupuesto, pero no genera incidentes |
+| IMDSv1 y servidores sin parchear | — | Fuera de alcance: no son eventos de API |
+
+Mejoras, por prioridad:
+
+1. **Detección casi en tiempo real** con EventBridge en lugar de consultar el historial cada minuto. Los eventos de API de CloudTrail no llegan a EventBridge sin un trail y en esta cuenta no hay ninguno: queda por comprobar si las SCP de la organización permiten crearlo.
+2. **Avisos activos** por correo o Slack con Amazon SNS.
+3. **Más eventos y técnicas MITRE** en el catálogo (ver la tabla).
+4. **Más regiones**: hoy el colector consulta la región del stack (y us-east-1 solo para los eventos de IAM, que son globales).
+5. **Protección contra *Denial of Wallet***: ya hay concurrencia reservada en las tres Lambdas, caché del análisis en los escenarios de demo y alertas de Budgets. Faltan un límite de peticiones (AWS WAF, que exigiría servir la API a través de CloudFront o API Gateway, porque hoy es una Function URL) y una acción que frene el gasto al superar el presupuesto.
+6. **Usuarios reales** con Amazon Cognito o SSO y roles de lector y aprobador. Hoy la parte pública no tiene autenticación y el modo real usa un único token guardado en SSM.
+
+**Varios proyectos o cuentas.** El stack usa nombres fijos (la tabla `secops-incidents` y el parámetro SSM `/secops-copilot/admin-token`), así que no puede desplegarse dos veces en la misma cuenta y región; los presupuestos de Budgets se crearon aparte, fuera del stack. Para varias cuentas caben dos opciones: un stack por cuenta, o una cuenta central cuyo colector asuma en cada cuenta un rol de solo lectura y marque cada incidente con la cuenta y el proyecto de origen. Con varios proyectos en una misma cuenta conviene una etiqueta y un rol de remediación por proyecto.
 
 ## Licencia
 
